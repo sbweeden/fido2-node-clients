@@ -226,6 +226,11 @@ function performAttestation(username, attestationFormat) {
         "authenticatorSelection": authenticatorSelection
     };
 
+    let fidoConfig = fidoutils.getFidoUtilsConfig();
+    if (fidoConfig && fidoConfig.mtc && fidoConfig.mtc.requestMTCDebugExtension === true) {
+        bodyToSend["extensions"] = { mtcDebug: true };
+    }
+
     let result = {
         credentialCreationResult: null,
         attestationResultResponse: null

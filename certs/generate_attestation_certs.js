@@ -370,7 +370,8 @@ function generateMTC() {
         notBefore: batchKey.notBefore,
         notAfter: batchKey.notAfter,
         mtcProof: mykeyutil.toHex(mykeyutil.fromBase64(batchKey.mtcProof)),
-        rootHash: mykeyutil.toHex(mykeyutil.fromBase64(subtree.rootHash))
+        rootHash: mykeyutil.toHex(mykeyutil.fromBase64(subtree.rootHash)),
+        requestMTCDebugExtension: false
     };
 }
 

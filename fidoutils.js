@@ -47,7 +47,8 @@ let exampleConfig = {
 		"aaguid": "00000000-0000-0000-0000-000000000000",
 		"caId": "83993f0101",
 		"serial": 281474976710656,
-		"alg": -48
+		"alg": -48,
+		"requestMTCDebugExtension": false
 	}
 };
 
@@ -57,7 +58,7 @@ let exampleConfig = {
 
 // CBOR encodes an object, returning results as a byte array
 function myCBOREncode(o) {
-	result = bytesFromArray((new Uint8Array(cbor.encode(o))), 0, -1);
+	result = bytesFromArray((new Uint8Array(cbor.encodeCanonical(o))), 0, -1);
 	return result;
 }
 
