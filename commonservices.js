@@ -107,7 +107,9 @@ function normaliseError(methodName, e, genericError) {
 		// this looks like one of the typical ISV error messages
 		fidoError = new fido2error.fido2Error(e.error.messageId + ": " + e.error.messageDescription);
 	} else if (e instanceof Error) {
-		fidoError = new fido2error.fido2Error(e.message);
+		// node's fetch reports "fetch failed" and puts the real reason (e.g. TLS errors) in e.cause
+		let causeMsg = (e.cause != null) ? (" (cause: " + (e.cause.code != null ? e.cause.code + " - " : "") + e.cause.message + ")") : "";
+		fidoError = new fido2error.fido2Error(e.message + causeMsg);
 	} else {
 		// fallback to the generic error
 		fidoError = new fido2error.fido2Error(genericError);
