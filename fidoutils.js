@@ -2,6 +2,7 @@
 
 const cbor = require('cbor'); // https://www.npmjs.com/package/cbor
 const jsrsasign = require('jsrsasign'); // https://www.npmjs.com/package/jsrsasign
+const nodeCrypto = require('node:crypto');
 const CryptoJS = require('crypto-js'); // https://www.npmjs.com/package/crypto-js
 const enc = require('./myencodingutil.js');
 const mymtcutil = require('./mymtcutil.js');
@@ -115,16 +116,8 @@ function bytesFromArray(o, start, end) {
  * data.
  */
 function sha256(data) {
-	let md = new jsrsasign.KJUR.crypto.MessageDigest({
-		alg: "sha256",
-		prov: "jsrsasign.CryptoJS"
-	});
-	if (Array.isArray(data)) {
-		md.updateHex(jsrsasign.BAtohex(data));
-	} else {
-		md.updateString(data);
-	}
-	return jsrsasign.b64toBA(jsrsasign.hex2b64(md.digest()));
+	let input = Array.isArray(data) ? Buffer.from(data) : Buffer.from(data, 'utf8');
+	return Array.from(nodeCrypto.createHash('sha256').update(input).digest());
 }
 
 /**
@@ -145,14 +138,12 @@ function certToPEM(cert) {
 		// BITSTRING <raw public key>
 		// }
 		// We just need to prefix it with constant 26 bytes of metadata
-		asn1key = jsrsasign.b64toBA(
-			jsrsasign.hextob64("3059301306072a8648ce3d020106082a8648ce3d030107034200")
-		);
+		asn1key = enc.hexToBytes("3059301306072a8648ce3d020106082a8648ce3d030107034200");
 		Array.prototype.push.apply(asn1key, cert);
 		keyType = "PUBLIC KEY";
 	}
 	let result = "-----BEGIN " + keyType + "-----\n";
-	let b64cert = jsrsasign.hextob64(jsrsasign.BAtohex(asn1key));
+	let b64cert = enc.bytesToB64(asn1key);
 	for (; b64cert.length > 64; b64cert = b64cert.slice(64)) {
 		result += b64cert.slice(0, 64) + "\n";
 	}
@@ -172,11 +163,11 @@ function resolveCredentialIdBytesFromPrivateKeyHex(algId, privKeyHEX) {
 
 	let pObj = {
 		a: algId,
-		k: jsrsasign.hextob64u(privKeyHEX)
+		k: enc.hexToB64u(privKeyHEX)
 	}
 	let plainText = JSON.stringify(pObj);
 
-	let result = jsrsasign.b64toBA(
+	let result = enc.b64ToBytes(
 		CryptoJS.AES.encrypt(
 			plainText,
 			fidoutilsConfig.encryptionPassphrase
@@ -196,7 +187,7 @@ function resolvePrivateKeyFromCredentialIdBytes(credIdBytes) {
 		);
 	}
 	let plainText = CryptoJS.AES.decrypt(
-		jsrsasign.hextob64(jsrsasign.BAtohex(credIdBytes)),
+		enc.bytesToB64(credIdBytes),
 		fidoutilsConfig.encryptionPassphrase
 	).toString(CryptoJS.enc.Utf8);
 
@@ -205,7 +196,7 @@ function resolvePrivateKeyFromCredentialIdBytes(credIdBytes) {
 		if (pObj != null) {
 			result = {
 				algId: pObj.a,
-				privateKeyHex: jsrsasign.b64utohex(pObj.k)
+				privateKeyHex: enc.b64uToHex(pObj.k)
 			};
 		}
 	}
@@ -238,7 +229,7 @@ function attestationOptionsResponeToCredentialCreationOptions(o) {
 	pkcco.user = {};
 	// required: id in o is base64url, but in pkcco is BufferSource
 	pkcco.user.id = new Uint8Array(
-		jsrsasign.b64toBA(jsrsasign.b64utob64(o.user.id))
+		enc.b64uToBytes(o.user.id)
 	);
 	// required: displayName is DOMString - copy across
 	pkcco.user.displayName = o.user.displayName;
@@ -253,7 +244,7 @@ function attestationOptionsResponeToCredentialCreationOptions(o) {
 	 * required: challenge, map to pkcco data type
 	 */
 	pkcco.challenge = new Uint8Array(
-		jsrsasign.b64toBA(jsrsasign.b64utob64(o.challenge))
+		enc.b64uToBytes(o.challenge)
 	);
 
 	/*
@@ -279,7 +270,7 @@ function attestationOptionsResponeToCredentialCreationOptions(o) {
 			c.type = o.excludeCredentials[i].type;
 			// required: id in o is base64url, but in pkcco is BufferSource
 			c.id = new Uint8Array(
-				jsrsasign.b64toBA(jsrsasign.b64utob64(o.excludeCredentials[i].id))
+				enc.b64uToBytes(o.excludeCredentials[i].id)
 			);
 			// optional: transports - copy across if present
 			if (o.excludeCredentials[i]["transports"] != null) {
@@ -318,10 +309,10 @@ function attestationOptionsResponeToCredentialCreationOptions(o) {
 
 // base 64 encode functions to be exported and included in bundled file
 function base64toBA(base64Str) {
-	return jsrsasign.b64toBA(base64Str);
+	return enc.b64ToBytes(base64Str);
 }
 function base64utobase64(base64Str) {
-	return jsrsasign.b64utob64(base64Str);
+	return enc.b64uToB64(base64Str);
 }
 
 function canAuthenticateWithCredId(options) {
@@ -383,19 +374,15 @@ async function processCredentialCreationOptions(
 	// build the clientDataJSON
 	let clientDataJSON = {
 		"origin": fidoutilsConfig.origin,
-		"challenge": jsrsasign.hextob64u(
-			jsrsasign.BAtohex(bytesFromArray(cco.publicKey.challenge, 0, -1))
-		),
+		"challenge": enc.bytesToB64u(bytesFromArray(cco.publicKey.challenge, 0, -1)),
 		"type": "webauthn.create"
 	};
 
 	// add the base64url of this stringified JSON to the response
-	saar.clientDataJSON = jsrsasign.utf8tob64u(JSON.stringify(clientDataJSON));
+	saar.clientDataJSON = enc.utf8ToB64u(JSON.stringify(clientDataJSON));
 
 	// also compute the hash - most attestation types need it as part of data to sign
-	let clientDataHash = sha256(
-		jsrsasign.b64toBA(jsrsasign.utf8tob64(JSON.stringify(clientDataJSON)))
-	);
+	let clientDataHash = sha256(enc.utf8ToBytes(JSON.stringify(clientDataJSON)));
 
 	// attestation object see: https://w3c.github.io/webauthn/#sctn-attestation
 
@@ -480,7 +467,7 @@ async function processCredentialCreationOptions(
 	let privateKeyHex = await mykeyutil.getPrivateKeyHex(keypair);
 	let credIdBytes = null;
 	if (USE_HASHED_CREDENTIAL_ID) {
-		credIdBytes = sha256(jsrsasign.b64toBA(jsrsasign.hextob64(privateKeyHex)));
+		credIdBytes = sha256(enc.hexToBytes(privateKeyHex));
 	} else {
 		credIdBytes = resolveCredentialIdBytesFromPrivateKeyHex(selectedAlg, privateKeyHex);
 	}
@@ -488,11 +475,9 @@ async function processCredentialCreationOptions(
 	// store the private/public  key, credentialID and userHandle
 	result.authenticatorRecord.privateKeyHex = privateKeyHex;
 	result.authenticatorRecord.algId = selectedAlg;
-	result.authenticatorRecord.credentialID = jsrsasign.hextob64u(
-		jsrsasign.BAtohex(credIdBytes)
-	);
-	result.authenticatorRecord.userHandle = jsrsasign.hextob64u(
-		jsrsasign.BAtohex(bytesFromArray(cco.publicKey.user.id, 0, -1))
+	result.authenticatorRecord.credentialID = enc.bytesToB64u(credIdBytes);
+	result.authenticatorRecord.userHandle = enc.bytesToB64u(
+		bytesFromArray(cco.publicKey.user.id, 0, -1)
 	);
 
 	// COSE format of the EC256 key
@@ -573,21 +558,21 @@ async function processCredentialCreationOptions(
 	};
 
 	// add the base64url of the CBOR encoding of the attestationObject to the response
-	saar.attestationObject = jsrsasign.hextob64u(jsrsasign.BAtohex(myCBOREncode(attestationObject)));
+	saar.attestationObject = enc.bytesToB64u(myCBOREncode(attestationObject));
 
 	// if the JSON API elements are asked for, populate those
 	if (includeJSONResponseElements) {
 		saar.publicKeyAlgorithm = selectedAlg;
 		// this is b64u of bytes from PEM encoding format
 		let publicKeyPEM = await mykeyutil.getPublicKeyPEM(keypair);
-		saar.publicKey = jsrsasign.b64tob64u(publicKeyPEM.replace("-----BEGIN PUBLIC KEY-----","").replace("-----END PUBLIC KEY-----","").replaceAll("\n",""));
-		saar.authenticatorData = jsrsasign.hextob64u(jsrsasign.BAtohex(authData));
+		saar.publicKey = enc.b64ToB64u(publicKeyPEM.replace("-----BEGIN PUBLIC KEY-----","").replace("-----END PUBLIC KEY-----","").replaceAll("\n",""));
+		saar.authenticatorData = enc.bytesToB64u(authData);
 	}
 
 	// construct ServerPublicKeyCredential fields
 
 	// id is base64url encoding of the credId
-	result.spkc.id = jsrsasign.hextob64u(jsrsasign.BAtohex(credIdBytes));
+	result.spkc.id = enc.bytesToB64u(credIdBytes);
 
 	// rawId is the same as id
 	result.spkc.rawId = result.spkc.id;
@@ -624,7 +609,7 @@ function assertionOptionsResponeToCredentialRequestOptions(o) {
 	 * required: challenge, map to pkcro data type
 	 */
 	pkcro.challenge = new Uint8Array(
-		jsrsasign.b64toBA(jsrsasign.b64utob64(o.challenge))
+		enc.b64uToBytes(o.challenge)
 	);
 
 	/*
@@ -653,7 +638,7 @@ function assertionOptionsResponeToCredentialRequestOptions(o) {
 			c.type = o.allowCredentials[i].type;
 			// required: id in o is base64url, but in pkcco is BufferSource
 			c.id = new Uint8Array(
-				jsrsasign.b64toBA(jsrsasign.b64utob64(o.allowCredentials[i].id))
+				enc.b64uToBytes(o.allowCredentials[i].id)
 			);
 			// optional: transports - copy across if present
 			if (o.allowCredentials[i]["transports"] != null) {
@@ -706,9 +691,7 @@ async function processCredentialRequestOptions(
 	// build the clientDataJSON
 	let clientDataJSON = {
 		"origin": fidoutilsConfig.origin,
-		"challenge": jsrsasign.hextob64u(
-			jsrsasign.BAtohex(bytesFromArray(cro.publicKey.challenge, 0, -1))
-		),
+		"challenge": enc.bytesToB64u(bytesFromArray(cro.publicKey.challenge, 0, -1)),
 		"type": "webauthn.get"
 	};
 
@@ -719,7 +702,7 @@ async function processCredentialRequestOptions(
 	// attestation object see: https://w3c.github.io/webauthn/#sctn-attestation
 
 	// add the base64url of this stringified JSON to the response
-	saar.clientDataJSON = jsrsasign.utf8tob64u(JSON.stringify(clientDataJSON));
+	saar.clientDataJSON = enc.utf8ToB64u(JSON.stringify(clientDataJSON));
 
 	// Build the authenticatorData
 	let authData = [];
@@ -744,7 +727,7 @@ async function processCredentialRequestOptions(
 	);
 
 	// add authData to ServerAuthenticatorAssertionResponse
-	saar.authenticatorData = jsrsasign.hextob64u(jsrsasign.BAtohex(authData));
+	saar.authenticatorData = enc.bytesToB64u(authData);
 
 	// use the credential id to resolve the private key
 	let privKeyHex = null;
@@ -767,8 +750,8 @@ async function processCredentialRequestOptions(
 			//
 			if (authenticatorRecords != null) {
 				// authenticatorRecords is an object with keys that are b64u of the credId bytes
-				let lookupCredId = jsrsasign.hextob64u(jsrsasign.BAtohex(
-					bytesFromArray(cro.publicKey["allowCredentials"][i].id, 0, -1)));
+				let lookupCredId = enc.bytesToB64u(
+					bytesFromArray(cro.publicKey["allowCredentials"][i].id, 0, -1));
 				if (authenticatorRecords[lookupCredId] != null) {
 					algId = authenticatorRecords[lookupCredId].algId;
 					usedCredentialId = authenticatorRecords[lookupCredId].credentialID;
@@ -786,9 +769,7 @@ async function processCredentialRequestOptions(
 					0,
 					-1
 				);
-				let candidateCredIdStr = jsrsasign.hextob64u(
-					jsrsasign.BAtohex(candidateCredIdBytes)
-				);
+				let candidateCredIdStr = enc.bytesToB64u(candidateCredIdBytes);
 				try {
 					let candidatePrivKey =
 						resolvePrivateKeyFromCredentialIdBytes(candidateCredIdBytes);
@@ -834,7 +815,7 @@ async function processCredentialRequestOptions(
 
 		// compute the signature
 		let cHash = sha256(
-			jsrsasign.b64toBA(jsrsasign.b64utob64(saar.clientDataJSON))
+			enc.b64uToBytes(saar.clientDataJSON)
 		);
 		let sigBase = [];
 		sigBase.push(...authData);
@@ -842,7 +823,7 @@ async function processCredentialRequestOptions(
 
 		let sigBytes = await mykeyutil.signBytesWithPrivateKey(algId, privateKey, sigBase); 
 
-		let sigB64U = jsrsasign.hextob64u(jsrsasign.BAtohex(sigBytes));
+		let sigB64U = enc.bytesToB64u(sigBytes);
 		saar.signature = sigB64U;
 
 		// add the user handle for username-less flows
@@ -1140,7 +1121,7 @@ function buildTPMAttestationStatement(
 	let certInfoBytes = bytesFromArray(new Uint8Array(ciBuffer), 0, nextIndex);
 	attStmt.certInfo = prepareBAForCBOR(certInfoBytes);
 
-	//console.log("certInfoBytes(hex) : " + jsrsasign.BAtohex(certInfoBytes));
+	//console.log("certInfoBytes(hex) : " + enc.bytesToHex(certInfoBytes));
 
 	// generate and populate signature (the sigBase is signed with the attestation cert)
 	let sig = new jsrsasign.KJUR.crypto.Signature({ "alg": "SHA256withRSA" });
