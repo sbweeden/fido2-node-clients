@@ -1,7 +1,6 @@
 // fidoutils.js
 
 const cbor = require('cbor'); // https://www.npmjs.com/package/cbor
-const jsrsasign = require('jsrsasign'); // https://www.npmjs.com/package/jsrsasign
 const nodeCrypto = require('node:crypto');
 const CryptoJS = require('crypto-js'); // https://www.npmjs.com/package/crypto-js
 const enc = require('./myencodingutil.js');
@@ -510,14 +509,14 @@ async function processCredentialCreationOptions(
 		// for none, just return an empty attStmt
 		attStmt = {};
 	} else if (attestationFormat == "fido-u2f") {
-		attStmt = buildFidoU2FAttestationStatement(
+		attStmt = await buildFidoU2FAttestationStatement(
 			keypair,
 			clientDataHash,
 			authData,
 			credIdBytes
 		);
 	} else if (attestationFormat == "packed") {
-		attStmt = buildPackedAttestationStatement(
+		attStmt = await buildPackedAttestationStatement(
 			keypair,
 			clientDataHash,
 			authData,
@@ -525,7 +524,7 @@ async function processCredentialCreationOptions(
 			false
 		);
 	} else if (attestationFormat == "packed-self") {
-		attStmt = buildPackedAttestationStatement(
+		attStmt = await buildPackedAttestationStatement(
 			keypair,
 			clientDataHash,
 			authData,
@@ -535,7 +534,7 @@ async function processCredentialCreationOptions(
 		// this is really packed, we only used packed-self internally to toggle the flag above
 		attestationFormat = "packed";
 	} else if (attestationFormat == "tpm") {
-		attStmt = buildTPMAttestationStatement(
+		attStmt = await buildTPMAttestationStatement(
 			keypair,
 			clientDataHash,
 			authData,
@@ -861,7 +860,41 @@ async function processCredentialRequestOptions(
 	return spkc;
 }
 
-function buildFidoU2FAttestationStatement(
+function createECPrivateKeyFromHex(privateKeyHex, publicKeyHex, curve = "P-256") {
+	let privHex = String(privateKeyHex).replace(/[:\s]/g, "");
+	let pubHex = String(publicKeyHex).replace(/[:\s]/g, "");
+
+	// Strip leading 00 if scalar has an extra leading byte (e.g. 66 hex characters for 32-byte P-256)
+	if (privHex.length === 66 && privHex.startsWith("00")) {
+		privHex = privHex.substring(2);
+	}
+	if (privHex.length < 64) {
+		privHex = privHex.padStart(64, "0");
+	}
+
+	let xHex, yHex;
+	if (pubHex.startsWith("04") && pubHex.length === 130) {
+		xHex = pubHex.substring(2, 66);
+		yHex = pubHex.substring(66, 130);
+	} else if (pubHex.length === 128) {
+		xHex = pubHex.substring(0, 64);
+		yHex = pubHex.substring(64, 128);
+	} else {
+		throw new Error("Invalid public key hex for EC P-256");
+	}
+
+	let jwk = {
+		kty: "EC",
+		crv: curve,
+		d: enc.hexToB64u(privHex),
+		x: enc.hexToB64u(xHex),
+		y: enc.hexToB64u(yHex),
+	};
+
+	return nodeCrypto.createPrivateKey({ key: jwk, format: "jwk" });
+}
+
+async function buildFidoU2FAttestationStatement(
 	keypair,
 	clientDataHash,
 	authData,
@@ -869,42 +902,33 @@ function buildFidoU2FAttestationStatement(
 ) {
 	let attStmt = {};
 
-	let ecdsa = new jsrsasign.KJUR.crypto.ECDSA({ "curve": "prime256v1" });
-	ecdsa.setPrivateKeyHex(
-		fidoutilsConfig["fido-u2f"].privateKeyHex.replace(/:/g, "")
-	);
-	ecdsa.setPublicKeyHex(
-		fidoutilsConfig["fido-u2f"].publicKeyHex.replace(/:/g, "")
-	);
-
-	let attestationCert = new jsrsasign.X509();
-	attestationCert.readCertPEM(
-		certToPEM(jsrsasign.b64toBA(fidoutilsConfig["fido-u2f"].cert))
+	let u2fPrivKey = createECPrivateKeyFromHex(
+		fidoutilsConfig["fido-u2f"].privateKeyHex,
+		fidoutilsConfig["fido-u2f"].publicKeyHex
 	);
 
 	// populate x5c of attStmt with one entry - the bytes of the self-signed attestation cert
-	attStmt.x5c = [prepareBAForCBOR(jsrsasign.b64toBA(jsrsasign.hextob64(attestationCert.hex)))];
+	attStmt.x5c = [prepareBAForCBOR(enc.b64ToBytes(fidoutilsConfig["fido-u2f"].cert))];
 
 	// build sigBase
+	let coseKey = await mykeyutil.getPublicKeyCOSE(keypair.algId, keypair);
+	let pubKeyBytes = [0x04].concat(coseKey["-2"], coseKey["-3"]);
 	let rpidhashBytes = bytesFromArray(authData, 0, 32);
 	let sigBase = [0x00].concat(
 		rpidhashBytes,
 		clientDataHash,
 		credIdBytes,
-		jsrsasign.b64toBA(jsrsasign.hextob64(keypair.pubKeyObj.pubKeyHex))
+		pubKeyBytes
 	);
 
 	// generate and populate signature (the sigBase is signed with the attestation cert)
-	let sig = new jsrsasign.KJUR.crypto.Signature({ "alg": "SHA256withRSA" });
-	sig.init(ecdsa);
-	sig.updateHex(jsrsasign.BAtohex(sigBase));
-	let sigValueHex = sig.sign();
+	let sigBuffer = nodeCrypto.sign('sha256', Buffer.from(sigBase), u2fPrivKey);
+	attStmt.sig = prepareBAForCBOR(Array.from(sigBuffer));
 
-	attStmt.sig = prepareBAForCBOR(jsrsasign.b64toBA(jsrsasign.hextob64(sigValueHex)));
 	return attStmt;
 }
 
-function buildPackedAttestationStatement(
+async function buildPackedAttestationStatement(
 	keypair,
 	clientDataHash,
 	authData,
@@ -916,38 +940,27 @@ function buildPackedAttestationStatement(
 	 */
 	let attStmt = { alg: -7 };
 
-	let ecdsa = new jsrsasign.KJUR.crypto.ECDSA({ "curve": "prime256v1" });
-
-	// toggle to decide whether to sign with credential private key or attestation private key
-	if (useSelfAttestation) {
-		ecdsa.setPrivateKeyHex(keypair.prvKeyObj.prvKeyHex);
-		ecdsa.setPublicKeyHex(keypair.pubKeyObj.pubKeyHex);
-	} else {
-		ecdsa.setPrivateKeyHex(
-			fidoutilsConfig.packed.privateKeyHex.replace(/:/g, "")
-		);
-		ecdsa.setPublicKeyHex(
-			fidoutilsConfig.packed.publicKeyHex.replace(/:/g, "")
-		);
-
-		// if not using self attestation, include the attestation cert as x5c
-		let attestationCert = new jsrsasign.X509();
-		attestationCert.readCertPEM(
-			certToPEM(jsrsasign.b64toBA(fidoutilsConfig.packed.cert))
-		);
-		attStmt.x5c = [ prepareBAForCBOR(jsrsasign.b64toBA(jsrsasign.hextob64(attestationCert.hex))) ];
-	}
-
 	// build sigBase
 	let sigBase = authData.concat(clientDataHash);
 
-	// generate and populate signature (the sigBase is signed with the attestation cert)
-	let sig = new jsrsasign.KJUR.crypto.Signature({ "alg": "SHA256withRSA" });
-	sig.init(ecdsa);
-	sig.updateHex(jsrsasign.BAtohex(sigBase));
-	let sigValueHex = sig.sign();
+	// toggle to decide whether to sign with credential private key or attestation private key
+	if (useSelfAttestation) {
+		attStmt.alg = keypair.algId;
+		let sigBytes = await mykeyutil.signBytesWithPrivateKey(keypair.algId, keypair.privateKey, sigBase);
+		attStmt.sig = prepareBAForCBOR(sigBytes);
+	} else {
+		let packedPrivKey = createECPrivateKeyFromHex(
+			fidoutilsConfig.packed.privateKeyHex,
+			fidoutilsConfig.packed.publicKeyHex
+		);
 
-	attStmt.sig = prepareBAForCBOR(jsrsasign.b64toBA(jsrsasign.hextob64(sigValueHex)));
+		// if not using self attestation, include the attestation cert as x5c
+		attStmt.x5c = [prepareBAForCBOR(enc.b64ToBytes(fidoutilsConfig.packed.cert))];
+
+		let sigBuffer = nodeCrypto.sign('sha256', Buffer.from(sigBase), packedPrivKey);
+		attStmt.sig = prepareBAForCBOR(Array.from(sigBuffer));
+	}
+
 	return attStmt;
 }
 
@@ -989,13 +1002,13 @@ function writeTPM2BName(view, index, digestUint16, handleBytes) {
 		for (let i = 0; i < handleBytes.length; i++) {
 			view.setUint8(result, handleBytes[i]);
 			result += 1;
-		}	
+		}
 	}
 
 	return result;
 }
 
-function buildTPMAttestationStatement(
+async function buildTPMAttestationStatement(
 	keypair,
 	clientDataHash,
 	authData,
@@ -1007,21 +1020,13 @@ function buildTPMAttestationStatement(
 	let attStmt = { alg: -257, ver: "2.0" };
 
 	// sign with tpm attestation private key
-	let rsaKey = new jsrsasign.KEYUTIL.getKey(fidoutilsConfig.tpm.privateKeyPEM);
+	let rsaKey = nodeCrypto.createPrivateKey(fidoutilsConfig.tpm.privateKeyPEM);
 
 	// include the attestation cert and intermediate cert as x5c
-	let attestationCert = new jsrsasign.X509();
-	attestationCert.readCertPEM(
-		certToPEM(jsrsasign.b64toBA(fidoutilsConfig.tpm.cert))
-	);
-
-	let tpmInterCert = new jsrsasign.X509();
-	tpmInterCert.readCertPEM(
-		certToPEM(jsrsasign.b64toBA(fidoutilsConfig.tpm.tpmIntercert))
-	);
-	attStmt.x5c = [ 
-		prepareBAForCBOR(jsrsasign.b64toBA(jsrsasign.hextob64(attestationCert.hex))),
-		prepareBAForCBOR(jsrsasign.b64toBA(jsrsasign.hextob64(tpmInterCert.hex)))
+	let interCert = fidoutilsConfig.tpm.tpmIntercert || fidoutilsConfig.tpm.tpmInterCert;
+	attStmt.x5c = [
+		prepareBAForCBOR(enc.b64ToBytes(fidoutilsConfig.tpm.cert)),
+		prepareBAForCBOR(enc.b64ToBytes(interCert))
 	];
 
 	//
@@ -1060,13 +1065,14 @@ function buildTPMAttestationStatement(
 
 	// TPMU_PUBLIC_ID unique
 	// TPM_ALG_ECC so using TPMS_ECC_POINT (x and y coordinates of EC public key)
-	let xBytes = jsrsasign.b64toBA(jsrsasign.hextob64(keypair.pubKeyObj.getPublicKeyXYHex()["x"]));
-	let yBytes = jsrsasign.b64toBA(jsrsasign.hextob64(keypair.pubKeyObj.getPublicKeyXYHex()["y"]));
+	let coseKey = await mykeyutil.getPublicKeyCOSE(keypair.algId, keypair);
+	let xBytes = coseKey["-2"];
+	let yBytes = coseKey["-3"];
 	nextIndex = writeSizedBytes(paView, nextIndex, xBytes);
 	nextIndex = writeSizedBytes(paView, nextIndex, yBytes);
 
 	// extract those bytes and put into the attStmt
-	let pubAreaBytes = bytesFromArray(new Uint8Array(paBuffer), 0, nextIndex); 
+	let pubAreaBytes = bytesFromArray(new Uint8Array(paBuffer), 0, nextIndex);
 	attStmt.pubArea = prepareBAForCBOR(pubAreaBytes);
 
 	//
@@ -1121,14 +1127,12 @@ function buildTPMAttestationStatement(
 	let certInfoBytes = bytesFromArray(new Uint8Array(ciBuffer), 0, nextIndex);
 	attStmt.certInfo = prepareBAForCBOR(certInfoBytes);
 
-	//console.log("certInfoBytes(hex) : " + enc.bytesToHex(certInfoBytes));
-
 	// generate and populate signature (the sigBase is signed with the attestation cert)
-	let sig = new jsrsasign.KJUR.crypto.Signature({ "alg": "SHA256withRSA" });
-	sig.init(rsaKey);
-	sig.updateHex(jsrsasign.BAtohex(certInfoBytes));
-	let sigValueHex = sig.sign();
-	attStmt.sig = prepareBAForCBOR(jsrsasign.b64toBA(jsrsasign.hextob64(sigValueHex)));
+	let sigBuffer = nodeCrypto.sign('sha256', Buffer.from(certInfoBytes), {
+		key: rsaKey,
+		padding: nodeCrypto.constants.RSA_PKCS1_PADDING
+	});
+	attStmt.sig = prepareBAForCBOR(Array.from(sigBuffer));
 
 	return attStmt;
 }
@@ -1266,7 +1270,6 @@ async function buildMTCAttestationStatement(
 
 /*
  * Relying Party verification of Merkle Tree Certificate (MTC) attestation (WebAuthn Level 4 §8.10).
- * Nothing below uses jsrsasign.
  */
 
 // COSE algorithms an RP accepts for attStmt.alg by default (ML-DSA-44/65/87 and ES256)
