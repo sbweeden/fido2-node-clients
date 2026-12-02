@@ -6,7 +6,7 @@ const fidoutils = require('./fidoutils.js');
 const tm = require('./oauthtokenmanager.js');
 const logger = require('./logging.js');
 const commonServices = require('./commonservices.js');
-const jsrsasign = require('jsrsasign'); // https://www.npmjs.com/package/jsrsasign
+const enc = require('./myencodingutil.js');
 
 function performAttestation(username, attestationFormat) {
     let authenticatorSelection = {
@@ -69,7 +69,7 @@ function performAttestation(username, attestationFormat) {
 
         // standalone expects getClientExtensionResults to be b64url encoded
         if (credentialCreationResult.spkc["getClientExtensionResults"] != null) {
-            credentialCreationResult.spkc["getClientExtensionResults"] = jsrsasign.utf8tob64u(JSON.stringify(credentialCreationResult.spkc["getClientExtensionResults"]));
+            credentialCreationResult.spkc["getClientExtensionResults"] = enc.utf8ToB64u(JSON.stringify(credentialCreationResult.spkc["getClientExtensionResults"]));
         }
 
 		logger.logWithTS("performAttestation sending attestation result to ISFS2 STANDALONE: " + JSON.stringify(credentialCreationResult.spkc));

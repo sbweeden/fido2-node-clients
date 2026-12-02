@@ -9,7 +9,7 @@ const commonServices = require('./commonservices.js');
 const fidoutils = require('./fidoutils.js');
 
 // note that webauthnio requires this origin, so may as well override anything from .env
-let fidoutilsConfig = fidoutils.getFidoUtilsConfig();
+let fidoutilsConfig = fidoutils.getFidoUtilsConfig() || {};
 fidoutilsConfig.origin = "https://webauthn.io";
 fidoutils.setFidoUtilsConfig(fidoutilsConfig);
 

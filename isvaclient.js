@@ -28,7 +28,7 @@ if (process.env.ISVA_USER_ACCESS_TOKEN != null) {
 function isvaSPKCToStandardPublicKeyCredentialJSON (spkc) {
     // these are only required for this debugging method
     const cbor = require('cbor'); // https://www.npmjs.com/package/cbor
-    const jsrsasign = require('jsrsasign'); // https://www.npmjs.com/package/jsrsasign
+    const enc = require('./myencodingutil.js');
 
     //
     // copy
@@ -60,21 +60,21 @@ function isvaSPKCToStandardPublicKeyCredentialJSON (spkc) {
     delete result.getTransports;
 
     // Add response.authenticatorData, response.publicKeyAlgorithm, response.publicKey
-    let attestationObjectBytes = jsrsasign.b64toBA(jsrsasign.b64utob64(result.response.attestationObject));
+    let attestationObjectBytes = enc.b64uToBytes(result.response.attestationObject);
     let decodedAttestationObject = cbor.decode((new Uint8Array(attestationObjectBytes)).buffer);
     let unpackedAuthData = fidoutils.unpackAuthData(fidoutils.bytesFromArray(decodedAttestationObject.authData, 0, -1));
 
-    result.response.authenticatorData = jsrsasign.hextob64u(jsrsasign.BAtohex(unpackedAuthData.rawBytes));
+    result.response.authenticatorData = enc.bytesToB64u(unpackedAuthData.rawBytes);
 
     result.response.publicKeyAlgorithm = unpackedAuthData.attestedCredData.credentialPublicKey["3"];
     if (result.response.publicKeyAlgorithm == -7) {
-        // this is a dirty hack since we know we really only support EC256 keys in this client, 
+        // this is a dirty hack since we know we really only support EC256 keys in this client,
         // and this is what the ASN.1 of SubjectPublicKeyInfo of an EC key looks like
         // Its this magic string followed by the bytes of the x and y coordinates
-        result.response.publicKey = jsrsasign.hextob64(
-            "3059301306072A8648CE3D020106082A8648CE3D03010703420004"+
-            jsrsasign.BAtohex(unpackedAuthData.attestedCredData.credentialPublicKey["-2"]) +
-            jsrsasign.BAtohex(unpackedAuthData.attestedCredData.credentialPublicKey["-3"])
+        result.response.publicKey = enc.hexToB64(
+            "3059301306072A8648CE3D020106082A8648CE3D03010703420004" +
+            enc.bytesToHex(unpackedAuthData.attestedCredData.credentialPublicKey["-2"]) +
+            enc.bytesToHex(unpackedAuthData.attestedCredData.credentialPublicKey["-3"])
         );
     } else {
         console.log("isvaSPKCToStandardPublicKeyCredentialJSON: Unexpected algorithm for public key: " +result.response.publicKeyAlgorithm);

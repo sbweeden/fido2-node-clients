@@ -1,6 +1,9 @@
 
 
-var pubKeyPEM = "-----BEGIN PUBLIC KEY-----\n" + 
+const crypto = globalThis.crypto || require('node:crypto').webcrypto;
+const enc = require('../myencodingutil.js');
+
+var pubKeyPEM = "-----BEGIN PUBLIC KEY-----\n" +
 "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAgjcCiH/abllE/q/XtvCv\n" + 
 "EWdexxqcHYeLDy+bV0GhPXbz7sQ1fp9i4UrmvQ07BauiEIITZnLTPu3YVMA1flTZ\n" + 
 "LiNoekUdj7395+na2tTzAxhwwGdxR08huHaBcQu2VBQKLTBb1/0sjUNJz7IUFWLC\n" + 
@@ -39,12 +42,7 @@ var privKeyPEM = "-----BEGIN RSA PRIVATE KEY-----\n" +
 "-----END RSA PRIVATE KEY-----";
 
 function pemStringToBytes(s) {
-    // remove header and footer
-    s = s.replace(/-----(BEGIN|END) ([^-]+)-----/g, '');
-    //remove newlines
-    s = s.replace(/\n/g, '');
-    // convert base64 to bytes
-    return b64toBA(s);
+    return enc.pemToBytes(s);
 }
 
 var msg = "test";
@@ -145,9 +143,7 @@ crypto.subtle.generateKey(
     console.log("Key generation complete");
     return crypto.subtle.exportKey("spki", pubKey);
 }).then((spki) => {
-    let pkBytes = fidotools.bytesFromArray(new Uint8Array(spki), 0, -1);
-    let pkB64 = hextob64(BAtohex(pkBytes));
-    let pkPEM = "-----BEGIN PUBLIC KEY-----" + "\n" + pkB64.match(/.{1,64}/g).join('\n') + "\n" + "-----END PUBLIC KEY-----";
+    let pkPEM = enc.bytesToPem(new Uint8Array(spki), "PUBLIC KEY");
     console.log(pkPEM);
 
     return crypto.subtle.sign(
@@ -156,7 +152,7 @@ crypto.subtle.generateKey(
         new TextEncoder().encode(msg)
     );
 }).then(signature => {
-    let sigB64 = hextob64(BAtohex(fidotools.bytesFromArray(new Uint8Array(signature), 0, -1)));
+    let sigB64 = enc.bytesToB64(new Uint8Array(signature));
     console.log("msg: " + msg);
     console.log("sigB64: " + sigB64);
 });
