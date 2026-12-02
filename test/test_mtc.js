@@ -32,6 +32,7 @@ const cbor = require('cbor');
 const fidoutils = require('../fidoutils.js');
 const mymtcutil = require('../mymtcutil.js');
 const mykeyutil = require('../mykeyutil.js');
+const enc = require('../myencodingutil.js');
 
 //
 // Fixture: run the real generator once in a temporary directory
@@ -85,8 +86,8 @@ async function register(mtcConfig, extensions) {
     };
     if (extensions) cco.publicKey.extensions = extensions;
     const res = await fidoutils.processCredentialCreationOptions(cco, "mtc");
-    const attObjBytes = mykeyutil.fromBase64Url(res.spkc.response.attestationObject);
-    const clientDataHash = crypto.createHash("sha256").update(mykeyutil.fromBase64Url(res.spkc.response.clientDataJSON)).digest();
+    const attObjBytes = Buffer.from(enc.b64uToBytes(res.spkc.response.attestationObject));
+    const clientDataHash = crypto.createHash("sha256").update(Buffer.from(enc.b64uToBytes(res.spkc.response.clientDataJSON))).digest();
     return { res, attObjBytes, clientDataHash };
 }
 

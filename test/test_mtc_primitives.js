@@ -12,6 +12,7 @@ const fidoutils = require('../fidoutils.js');
 const mycertutil = require('../mycertutil.js');
 const mymtcutil = require('../mymtcutil.js');
 const mykeyutil = require('../mykeyutil.js');
+const enc = require('../myencodingutil.js');
 
 function sha256(buf) {
     return crypto.createHash('sha256').update(buf).digest();
@@ -440,45 +441,6 @@ test('MTC end to end: log entries -> leaf hashes -> tree -> verified proof and c
 });
 
 // ---------------------------------------------------------------------------------------------
-// mykeyutil.js: native encoding utilities
-// ---------------------------------------------------------------------------------------------
-test('mykeyutil encoding utilities: hex', () => {
-    assert.equal(mykeyutil.toHex(Buffer.from([0, 1, 0xab, 0xff])), '0001abff');
-    assert.equal(mykeyutil.toHex([0, 1, 0xab, 0xff]), '0001abff');
-    assert.equal(mykeyutil.toHex(new Uint8Array([0xde, 0xad])), 'dead');
-    assert.equal(mykeyutil.toHex(new Uint8Array([1, 2, 3, 4]).buffer), '01020304');
-    assert.equal(mykeyutil.toHex(new Uint8Array([9, 1, 2, 3]).subarray(1, 3)), '0102');
-    assert.equal(mykeyutil.toHex(new Uint8Array(0)), '');
-    assert.deepEqual([...mykeyutil.fromHex('0001ABff')], [0, 1, 0xab, 0xff]);
-    assert.equal(mykeyutil.fromHex('').length, 0);
-    assert.throws(() => mykeyutil.fromHex('abc'), TypeError);
-    assert.throws(() => mykeyutil.fromHex('zz'), TypeError);
-    assert.throws(() => mykeyutil.fromHex(null), TypeError);
-    assert.throws(() => mykeyutil.toHex("abc"), TypeError);
-});
-
-test('mykeyutil encoding utilities: base64url and base64', () => {
-    // 0xfb 0xff 0xfe exercises the +/ vs -_ alphabet difference and padding
-    const bytes = Buffer.from([0xfb, 0xff, 0xfe, 0x01]);
-    assert.equal(mykeyutil.toBase64(bytes), '+//+AQ==');
-    assert.equal(mykeyutil.toBase64Url(bytes), '-__-AQ');
-    assert.deepEqual([...mykeyutil.fromBase64('+//+AQ==')], [...bytes]);
-    assert.deepEqual([...mykeyutil.fromBase64Url('-__-AQ')], [...bytes]);
-    // base64url decoding tolerates optional padding? we only accept the unpadded alphabet
-    assert.throws(() => mykeyutil.fromBase64Url('-__-AQ=='), TypeError);
-    assert.throws(() => mykeyutil.fromBase64Url('+//+AQ'), TypeError);
-    assert.throws(() => mykeyutil.fromBase64('-__-AQ=='), TypeError);
-    assert.throws(() => mykeyutil.fromBase64(123), TypeError);
-    assert.equal(mykeyutil.toBase64Url(new Uint8Array(0)), '');
-
-    // round trip and agreement with the existing jsrsasign-based helpers
-    const random = crypto.randomBytes(37);
-    assert.deepEqual([...mykeyutil.fromBase64Url(mykeyutil.toBase64Url(random))], [...random]);
-    assert.deepEqual([...mykeyutil.fromBase64(mykeyutil.toBase64(random))], [...random]);
-    assert.equal(mykeyutil.toBase64Url(random), random.toString('base64url'));
-});
-
-// ---------------------------------------------------------------------------------------------
 // mykeyutil.js: ML-DSA X.509 SPKI support in getPublicKeyFromCertBytes
 // ---------------------------------------------------------------------------------------------
 const MLDSA_ALGS = [
@@ -580,7 +542,7 @@ test('processCredentialCreationOptions: creates valid fmt: "mtc" attestation sta
     assert.ok(res.spkc.response.clientDataJSON);
 
     // Decode attestationObject
-    const attObjBytes = mykeyutil.fromBase64Url(res.spkc.response.attestationObject);
+    const attObjBytes = Buffer.from(enc.b64uToBytes(res.spkc.response.attestationObject));
     const ab = attObjBytes.buffer.slice(attObjBytes.byteOffset, attObjBytes.byteOffset + attObjBytes.byteLength);
     const attObj = cbor.decode(ab);
 
@@ -594,7 +556,7 @@ test('processCredentialCreationOptions: creates valid fmt: "mtc" attestation sta
     assert.equal(attObj.attStmt.mtcCert.serial, 281474976710656);
 
     // Verify attStmt.sig over authenticatorData || SHA-256(clientDataJSON)
-    const clientDataJSONBuf = mykeyutil.fromBase64Url(res.spkc.response.clientDataJSON);
+    const clientDataJSONBuf = Buffer.from(enc.b64uToBytes(res.spkc.response.clientDataJSON));
     const clientDataHash = crypto.createHash("sha256").update(clientDataJSONBuf).digest();
     const authDataBuf = Buffer.from(attObj.authData);
     const verificationData = Buffer.concat([authDataBuf, clientDataHash]);
@@ -650,7 +612,7 @@ test('processCredentialCreationOptions: supports ML-DSA-87 (alg -50) batch keys 
     };
 
     const res = await fidoutils.processCredentialCreationOptions(cco, "mtc");
-    const attObjBytes = mykeyutil.fromBase64Url(res.spkc.response.attestationObject);
+    const attObjBytes = Buffer.from(enc.b64uToBytes(res.spkc.response.attestationObject));
     const ab = attObjBytes.buffer.slice(attObjBytes.byteOffset, attObjBytes.byteOffset + attObjBytes.byteLength);
     const attObj = cbor.decode(ab);
 
@@ -660,7 +622,7 @@ test('processCredentialCreationOptions: supports ML-DSA-87 (alg -50) batch keys 
     assert.equal(Buffer.from(attObj.attStmt.mtcCert.caId).toString("hex"), "010203040506");
     assert.equal(attObj.attStmt.mtcCert.serial, 100);
 
-    const clientDataJSONBuf = mykeyutil.fromBase64Url(res.spkc.response.clientDataJSON);
+    const clientDataJSONBuf = Buffer.from(enc.b64uToBytes(res.spkc.response.clientDataJSON));
     const clientDataHash = crypto.createHash("sha256").update(clientDataJSONBuf).digest();
     const verificationData = Buffer.concat([Buffer.from(attObj.authData), clientDataHash]);
 
@@ -705,7 +667,7 @@ async function registerWithMtcDebug(mtcExtra, extensions, attestation, fmt = "mt
     if (attestation) cco.publicKey.attestation = attestation;
 
     const res = await fidoutils.processCredentialCreationOptions(cco, fmt);
-    const attObjBytes = mykeyutil.fromBase64Url(res.spkc.response.attestationObject);
+    const attObjBytes = Buffer.from(enc.b64uToBytes(res.spkc.response.attestationObject));
     const attObj = cbor.decode(attObjBytes.buffer.slice(attObjBytes.byteOffset, attObjBytes.byteOffset + attObjBytes.byteLength));
     return { res, attObj, coseKeyBytes, batchPubKey, mtcConfig };
 }
@@ -736,7 +698,7 @@ test('mtcDebug: authenticatorData carries mtc-debug (ED flag) and signature stil
     assert.equal(ext.deviceSerial, undefined);
 
     // attStmt.sig covers authData including the extension bytes
-    const clientDataHash = crypto.createHash("sha256").update(mykeyutil.fromBase64Url(res.spkc.response.clientDataJSON)).digest();
+    const clientDataHash = crypto.createHash("sha256").update(Buffer.from(enc.b64uToBytes(res.spkc.response.clientDataJSON))).digest();
     assert.equal(await mykeyutil.validateSignature(-48, batchPubKey, Buffer.concat([authData, clientDataHash]), attObj.attStmt.sig), true);
 
     // client extension output uses base64url strings for the ArrayBuffer members
@@ -856,8 +818,8 @@ async function makeMtcFixture(batchAlg = -48, extensions = { mtcDebug: true }) {
     };
     if (extensions) cco.publicKey.extensions = extensions;
     const res = await fidoutils.processCredentialCreationOptions(cco, "mtc");
-    const attObjBytes = mykeyutil.fromBase64Url(res.spkc.response.attestationObject);
-    const clientDataHash = crypto.createHash("sha256").update(mykeyutil.fromBase64Url(res.spkc.response.clientDataJSON)).digest();
+    const attObjBytes = Buffer.from(enc.b64uToBytes(res.spkc.response.attestationObject));
+    const clientDataHash = crypto.createHash("sha256").update(Buffer.from(enc.b64uToBytes(res.spkc.response.clientDataJSON))).digest();
     return { metadata, res, attObjBytes, clientDataHash, tree, proof, coseKeyBytes, root, batchAlg };
 }
 
@@ -1059,6 +1021,28 @@ test('verifyMTCAttestation: rejects malformed attestation statements', async (t)
     await assert.rejects(fidoutils.verifyMTCAttestation(f.attObjBytes, Buffer.alloc(31), f.metadata), /clientDataHash must be 32 bytes/);
 });
 
+test('verifyMTCAttestation: malformed encodings (attestationObject, metadata) fail closed', async (t) => {
+    const f = await makeMtcFixture();
+    if (f == null) { t.skip('openssl with ML-DSA support is not available'); return; }
+    const cdh = f.clientDataHash;
+
+    // attestationObject as a base64url string: valid decodes, characters outside the alphabet are rejected
+    const asB64u = enc.bytesToB64u(f.attObjBytes);
+    await fidoutils.verifyMTCAttestation(asB64u, cdh, f.metadata);
+    await assert.rejects(fidoutils.verifyMTCAttestation(asB64u + "=", cdh, f.metadata), /cannot be decoded/);
+    await assert.rejects(fidoutils.verifyMTCAttestation("+" + asB64u.slice(1), cdh, f.metadata), /cannot be decoded/);
+
+    // metadata binary values are standard base64 strings: invalid characters are rejected
+    const badMeta = JSON.parse(JSON.stringify(f.metadata));
+    badMeta.mtcTrustAnchors[0].caId = "!!!!";
+    await assert.rejects(fidoutils.verifyMTCAttestation(f.attObjBytes, cdh, badMeta), /not valid base64/);
+
+    // metadata aaguid must be valid hex
+    const badAaguid = JSON.parse(JSON.stringify(f.metadata));
+    badAaguid.aaguid = "zz" + String(badAaguid.aaguid).slice(2);
+    await assert.rejects(fidoutils.verifyMTCAttestation(f.attObjBytes, cdh, badAaguid), /not valid hex/);
+});
+
 test('assertNoMTCDebugUnlessMTC: RP rejects mtc-debug output when fmt is not "mtc"', async (t) => {
     const f = await makeMtcFixture();
     if (f == null) { t.skip('openssl with ML-DSA support is not available'); return; }
@@ -1100,7 +1084,7 @@ test('verifyMTCAttestation: verifies a registration against the generated certs/
             pubKeyCredParams: [{ alg: -7, type: "public-key" }]
         }
     }, "mtc");
-    const clientDataHash = crypto.createHash("sha256").update(mykeyutil.fromBase64Url(res.spkc.response.clientDataJSON)).digest();
+    const clientDataHash = crypto.createHash("sha256").update(Buffer.from(enc.b64uToBytes(res.spkc.response.clientDataJSON))).digest();
     const r = await fidoutils.verifyMTCAttestation(res.spkc.response.attestationObject, clientDataHash, metadata);
     assert.equal(r.trusted, true);
     assert.equal(r.leafIndex, 0n);

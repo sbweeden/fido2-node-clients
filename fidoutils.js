@@ -3,6 +3,7 @@
 const cbor = require('cbor'); // https://www.npmjs.com/package/cbor
 const jsrsasign = require('jsrsasign'); // https://www.npmjs.com/package/jsrsasign
 const CryptoJS = require('crypto-js'); // https://www.npmjs.com/package/crypto-js
+const enc = require('./myencodingutil.js');
 const mymtcutil = require('./mymtcutil.js');
 const mykeyutil = require('./mykeyutil.js');
 
@@ -450,7 +451,7 @@ async function processCredentialCreationOptions(
 		fidoutilsConfig[attestationFormat].aaguid != null
 	) {
 		let aaguidHex = fidoutilsConfig[attestationFormat].aaguid.replace(/-/g, "");
-		aaguid = Array.from(mykeyutil.fromHex(aaguidHex));
+		aaguid = enc.hexToBytes(aaguidHex);
 	}
 	if (aaguid == null) {
 		aaguid = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
@@ -1174,11 +1175,11 @@ function buildMTCDebugExtension(enterpriseAttestation, mtcOverrideConfig) {
 	let toBytes = function(v) {
 		return Buffer.isBuffer(v) || v instanceof Uint8Array
 			? Buffer.from(v)
-			: Buffer.from(mykeyutil.fromHex(String(v).replace(/:/g, "")));
+			: Buffer.from(enc.hexToBytes(String(v).replace(/:/g, "")));
 	};
 
 	let authenticatorOutput = { pubKey: toBytes(mtcConfig.coseKey) };
-	let clientOutput = { pubKey: mykeyutil.toBase64Url(authenticatorOutput.pubKey) };
+	let clientOutput = { pubKey: enc.bytesToB64u(authenticatorOutput.pubKey) };
 
 	if (enterpriseAttestation && mtcConfig.deviceSerial != null) {
 		authenticatorOutput.deviceSerial = String(mtcConfig.deviceSerial);
@@ -1193,7 +1194,7 @@ function buildMTCDebugExtension(enterpriseAttestation, mtcOverrideConfig) {
 	for (const name of ["mtcProof", "rootHash"]) {
 		if (mtcConfig[name] != null) {
 			authenticatorOutput[name] = toBytes(mtcConfig[name]);
-			clientOutput[name] = mykeyutil.toBase64Url(authenticatorOutput[name]);
+			clientOutput[name] = enc.bytesToB64u(authenticatorOutput[name]);
 		}
 	}
 
@@ -1226,7 +1227,7 @@ async function buildMTCAttestationStatement(
 	}
 	let caIdBytes;
 	if (typeof caId === "string") {
-		caIdBytes = mykeyutil.fromHex(caId.replace(/:/g, ""));
+		caIdBytes = Buffer.from(enc.hexToBytes(caId.replace(/:/g, "")));
 	} else if (Buffer.isBuffer(caId) || caId instanceof Uint8Array || Array.isArray(caId)) {
 		caIdBytes = Buffer.from(caId);
 	} else {
@@ -1322,13 +1323,22 @@ function mtcToBuffer(v, name) {
 // like mtcToBuffer, but metadata (MDS3 style JSON) carries binary values as standard base64 strings
 function mtcMetaBytes(v, name) {
 	if (typeof v === "string") {
-		try {
-			return mykeyutil.fromBase64(v);
-		} catch (e) {
+		// myencodingutil is lenient, so check strictly here: verification must fail closed
+		if (!/^[A-Za-z0-9+/]*={0,2}$/.test(v)) {
 			mtcFail(name + " is not valid base64");
 		}
+		return Buffer.from(enc.b64ToBytes(v));
 	}
 	return mtcToBuffer(v, name);
+}
+
+// strict hex (dashes allowed, as in UUID strings) to Buffer; metadata is untrusted so fail closed
+function mtcMetaHex(v, name) {
+	let hex = String(v).replace(/-/g, "");
+	if (hex.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(hex)) {
+		mtcFail(name + " is not valid hex");
+	}
+	return Buffer.from(enc.hexToBytes(hex));
 }
 
 // unsigned 64-bit integer (number, bigint or decimal string) to BigInt
@@ -1351,7 +1361,11 @@ function mtcDecodeAttestationObject(attestationObject) {
 	let ao = attestationObject;
 	try {
 		if (typeof ao === "string") {
-			ao = mykeyutil.fromBase64Url(ao);
+			// myencodingutil is lenient, so check strictly here: verification must fail closed
+			if (!/^[A-Za-z0-9_-]*$/.test(ao)) {
+				throw new TypeError("Invalid base64url string");
+			}
+			ao = Buffer.from(enc.b64uToBytes(ao));
 		}
 		if (ao instanceof Uint8Array || ao instanceof ArrayBuffer) {
 			ao = cbor.decodeFirstSync(mtcToBuffer(ao, "attestationObject"));
@@ -1487,7 +1501,7 @@ async function verifyMTCAttestation(attestationObject, clientDataHash, mdsMetada
 		anchor = (mdsMetadata.mtcTrustAnchors || []).find((a) => mtcMetaBytes(a.caId, "mtcTrustAnchors[].caId").equals(caId)) || null;
 		let batchKey = anchor == null ? null : (anchor.batchKeys || []).find((k) => mtcToUint64(k.serial, "batchKeys[].serial") === serial);
 		if (batchKey != null) {
-			if (mdsMetadata.aaguid != null && !mykeyutil.fromHex(String(mdsMetadata.aaguid).replace(/-/g, "")).equals(aaguid)) {
+			if (mdsMetadata.aaguid != null && !mtcMetaHex(mdsMetadata.aaguid, "aaguid").equals(aaguid)) {
 				mtcFail("authenticatorData aaguid does not match the metadata statement aaguid");
 			}
 			entry = {

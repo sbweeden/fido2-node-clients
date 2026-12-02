@@ -21,7 +21,7 @@ const crypto = require('node:crypto');
 const cbor = require('cbor'); // https://www.npmjs.com/package/cbor
 const fidoutils = require('../fidoutils.js');
 const mymtcutil = require('../mymtcutil.js');
-const mykeyutil = require('../mykeyutil.js');
+const enc = require('../myencodingutil.js');
 
 let ROOTCACERT="rootCA.pem"
 let ROOTCAKEY="rootCA.key"
@@ -102,7 +102,7 @@ function generateRandomSerialNumberHex() {
 
 //
 // Merkle Tree Certificate (MTC) generation. Uses only node:crypto, Buffer and the helpers in mymtcutil.js and
-// mykeyutil.js (no jsrsasign). All progress is logged to stderr so that stdout is only ever the JSON config.
+// myencodingutil.js (no jsrsasign). All progress is logged to stderr so that stdout is only ever the JSON config.
 //
 
 // Minimal ASN.1 DER encoding helpers, sufficient to build a self-signed X.509v3 root CA certificate.
@@ -286,7 +286,7 @@ function generateMTC() {
                     serial: serial,
                     notBefore: notBefore,
                     notAfter: MTC_NOT_AFTER,
-                    aaguid: mykeyutil.fromHex(aaguid.replaceAll("-", "")),
+                    aaguid: Buffer.from(enc.hexToBytes(aaguid.replaceAll("-", ""))),
                     firmwareVersion: null,
                     coseKeyBytes: coseKeyBytes,
                     extensions: null
@@ -324,29 +324,29 @@ function generateMTC() {
             protocolFamily: "fido2",
             schema: 3,
             attestationTypes: [ "basic_full" ],
-            attestationRootCertificates: [ mykeyutil.toBase64(rootCertDER) ],
+            attestationRootCertificates: [ enc.bytesToB64(rootCertDER) ],
             icon: fs.readFileSync(ICONFILE).toString(),
             mtcTrustAnchors: [
                 {
-                    caId: mykeyutil.toBase64(MTC_CA_ID),
+                    caId: enc.bytesToB64(MTC_CA_ID),
                     subtrees: [
                         {
                             logNumber: MTC_LOG_NUMBER,
                             start: MTC_SUBTREE_START,
                             end: MTC_SUBTREE_END,
-                            rootHash: mykeyutil.toBase64(tree.rootHash),
+                            rootHash: enc.bytesToB64(tree.rootHash),
                             alg: MTC_ROOTCA_ALG,
-                            signature: mykeyutil.toBase64(checkpointSignature)
+                            signature: enc.bytesToB64(checkpointSignature)
                         }
                     ],
                     batchKeys: [
                         {
                             serial: Number(serial), // (logNumber << 48) | index, still an exact JSON number (< 2^53)
-                            coseKey: mykeyutil.toBase64(coseKeyBytes),
+                            coseKey: enc.bytesToB64(coseKeyBytes),
                             notBefore: notBefore,
                             notAfter: MTC_NOT_AFTER,
                             // concatenation of the 32 byte RFC 9162 sibling hashes, ordered from the leaf upwards
-                            mtcProof: mykeyutil.toBase64(Buffer.concat(proof))
+                            mtcProof: enc.bytesToB64(Buffer.concat(proof))
                         }
                     ]
                 }
@@ -362,15 +362,15 @@ function generateMTC() {
     const subtree = anchor.subtrees[0];
     return {
         aaguid: metadata.aaguid,
-        caId: mykeyutil.toHex(mykeyutil.fromBase64(anchor.caId)),
+        caId: enc.bytesToHex(enc.b64ToBytes(anchor.caId)),
         serial: batchKey.serial,
         alg: MTC_BATCH_ALG,
-        privateKeyHex: mykeyutil.toHex(batchPrivateKey.export({ type: "pkcs8", format: "der" })),
-        coseKey: mykeyutil.toHex(mykeyutil.fromBase64(batchKey.coseKey)),
+        privateKeyHex: enc.bytesToHex(batchPrivateKey.export({ type: "pkcs8", format: "der" })),
+        coseKey: enc.bytesToHex(enc.b64ToBytes(batchKey.coseKey)),
         notBefore: batchKey.notBefore,
         notAfter: batchKey.notAfter,
-        mtcProof: mykeyutil.toHex(mykeyutil.fromBase64(batchKey.mtcProof)),
-        rootHash: mykeyutil.toHex(mykeyutil.fromBase64(subtree.rootHash)),
+        mtcProof: enc.bytesToHex(enc.b64ToBytes(batchKey.mtcProof)),
+        rootHash: enc.bytesToHex(enc.b64ToBytes(subtree.rootHash)),
         requestMTCDebugExtension: false
     };
 }
