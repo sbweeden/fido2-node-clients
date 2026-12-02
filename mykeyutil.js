@@ -1,39 +1,43 @@
 // mykeyutil.js
 
-const jsrsasign = require('jsrsasign'); // https://www.npmjs.com/package/jsrsasign
-const mycertutil = require('./mycertutil.js');
-
-function BAtohex(data) {
-    return jsrsasign.BAtohex(data);
-}
-
-function b64toBA(data) {
-    return jsrsasign.b64toBA(data);
-}
-
-function b64utob64(data) {
-    return jsrsasign.b64utob64(data);
-}
-
-function hextob64u(data) {
-    return jsrsasign.hextob64u(data);
-}
-
-function hextob64(data) {
-    return jsrsasign.hextob64(data);
-}
-
 /**
  * Uses the SubtleCrypto library to implement a range of utility functions suitable for FIDO operations.
  * Useful examples found at: https://gist.github.com/pedrouid/b4056fd1f754918ddae86b32cf7d803e
+ *
+ * Environment-neutral (UMD) module; depends on myencodingutil.js, mycertutil.js and WebCrypto.
+ * This file is shared, byte-for-byte identical, between fido2-node-clients and fido2viewer.
+ *
+ * Node:    const mykeyutil = require('./mykeyutil.js');
+ * Browser: <script src="myencodingutil.js"></script>, <script src="mycertutil.js"></script>,
+ *          then <script src="mykeyutil.js"></script> => global `mykeyutil`
  */
+
+(function (root, factory) {
+    if (typeof module === 'object' && module.exports) {
+        const nodeCrypto = require('node:crypto');
+        const webcrypto = nodeCrypto.webcrypto || root.crypto;
+        const CryptoKey = root.CryptoKey || (webcrypto && webcrypto.CryptoKey);
+        module.exports = factory(
+            require('./myencodingutil.js'),
+            require('./mycertutil.js'),
+            webcrypto,
+            CryptoKey
+        );
+    } else {
+        root.mykeyutil = factory(
+            root.myencodingutil,
+            root.mycertutil,
+            root.crypto,
+            root.CryptoKey
+        );
+    }
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (enc, mycertutil, crypto, CryptoKey) {
 
 // values from IANA COSE Algorithms registry
 // https://www.iana.org/assignments/cose/cose.xhtml#algorithms
 // if you want to force the client to only support one or a subset of credential algorithms
-// change this to an array containing just the value[s] you want to try
+// change this to the appropriate value
 const allAlgorithms = [ -7, -8, -35, -36, -37, -38, -39, -48, -49, -50, -257, -258, -259, -65535 ];
-//const allAlgorithms = [ -7 ];
 
 const availableAlgorithms = [];
 
@@ -96,7 +100,7 @@ const SUPPORTED_ALGS = [
                 return {
                         "1": this.coseKeyType, // kty
                         "3": this.coseKeyAlg, // alg
-                        "-1": b64toBA(b64utob64(jwkPK.n)), // n
+                        "-1": enc.b64uToBytes(jwkPK.n), // n
                         "-2": [1,0,1], // exponent 65537
                 };
             });
@@ -104,13 +108,13 @@ const SUPPORTED_ALGS = [
         getPublicKeyFromCOSE: function(coseKey) {
             let jwkPk = {
                     "alg": this.name,
-                    "e": hextob64u(BAtohex(coseKey["-2"])),
+                    "e": enc.bytesToB64u(coseKey["-2"]),
                     "ext": true,
                     "key_ops": [
                         "verify"
                     ],
                     "kty": "RSA",
-                    "n": hextob64u(BAtohex(coseKey["-1"]))
+                    "n": enc.bytesToB64u(coseKey["-1"])
                 };
             return crypto.subtle.importKey(
                 "jwk",
@@ -141,7 +145,7 @@ const SUPPORTED_ALGS = [
                 return {
                         "1": this.coseKeyType, // kty
                         "3": this.coseKeyAlg, // alg
-                        "-1": b64toBA(b64utob64(jwkPK.n)), // n
+                        "-1": enc.b64uToBytes(jwkPK.n), // n
                         "-2": [1,0,1], // exponent 65537
                 };
             });
@@ -149,13 +153,13 @@ const SUPPORTED_ALGS = [
         getPublicKeyFromCOSE: function(coseKey) {
             let jwkPk = {
                     "alg": this.name,
-                    "e": hextob64u(BAtohex(coseKey["-2"])),
+                    "e": enc.bytesToB64u(coseKey["-2"]),
                     "ext": true,
                     "key_ops": [
                         "verify"
                     ],
                     "kty": "RSA",
-                    "n": hextob64u(BAtohex(coseKey["-1"]))
+                    "n": enc.bytesToB64u(coseKey["-1"])
                 };
             return crypto.subtle.importKey(
                 "jwk",
@@ -186,7 +190,7 @@ const SUPPORTED_ALGS = [
                 return {
                         "1": this.coseKeyType, // kty
                         "3": this.coseKeyAlg, // alg
-                        "-1": b64toBA(b64utob64(jwkPK.n)), // n
+                        "-1": enc.b64uToBytes(jwkPK.n), // n
                         "-2": [1,0,1], // exponent 65537
                 };
             });
@@ -194,13 +198,13 @@ const SUPPORTED_ALGS = [
         getPublicKeyFromCOSE: function(coseKey) {
             let jwkPk = {
                     "alg": this.name,
-                    "e": hextob64u(BAtohex(coseKey["-2"])),
+                    "e": enc.bytesToB64u(coseKey["-2"]),
                     "ext": true,
                     "key_ops": [
                         "verify"
                     ],
                     "kty": "RSA",
-                    "n": hextob64u(BAtohex(coseKey["-1"]))
+                    "n": enc.bytesToB64u(coseKey["-1"])
                 };
             return crypto.subtle.importKey(
                 "jwk",
@@ -231,7 +235,7 @@ const SUPPORTED_ALGS = [
                 return {
                         "1": this.coseKeyType, // kty
                         "3": this.coseKeyAlg, // alg
-                        "-1": b64toBA(b64utob64(jwkPK.n)), // n
+                        "-1": enc.b64uToBytes(jwkPK.n), // n
                         "-2": [1,0,1], // exponent 65537
                 };
             });
@@ -239,13 +243,13 @@ const SUPPORTED_ALGS = [
         getPublicKeyFromCOSE: function(coseKey) {
             let jwkPk = {
                     "alg": this.name,
-                    "e": hextob64u(BAtohex(coseKey["-2"])),
+                    "e": enc.bytesToB64u(coseKey["-2"]),
                     "ext": true,
                     "key_ops": [
                         "verify"
                     ],
                     "kty": "RSA",
-                    "n": hextob64u(BAtohex(coseKey["-1"]))
+                    "n": enc.bytesToB64u(coseKey["-1"])
                 };
             return crypto.subtle.importKey(
                 "jwk",
@@ -281,8 +285,8 @@ const SUPPORTED_ALGS = [
                         "1": this.coseKeyType, // kty
                         "3": this.coseKeyAlg, // alg
                         "-1": 1, // crv
-                        "-2": b64toBA(b64utob64(jwkPK.x)), // xCoordinate
-                        "-3": b64toBA(b64utob64(jwkPK.y)) // yCoordinate
+                        "-2": enc.b64uToBytes(jwkPK.x), // xCoordinate
+                        "-3": enc.b64uToBytes(jwkPK.y) // yCoordinate
                 };
             });
         },
@@ -294,8 +298,8 @@ const SUPPORTED_ALGS = [
                         "verify"
                     ],
                     "ext": true,
-                    "x": hextob64u(BAtohex(coseKey["-2"])),
-                    "y": hextob64u(BAtohex(coseKey["-3"]))
+                    "x": enc.bytesToB64u(coseKey["-2"]),
+                    "y": enc.bytesToB64u(coseKey["-3"])
                 };
             return crypto.subtle.importKey(
                 "jwk",
@@ -322,7 +326,7 @@ const SUPPORTED_ALGS = [
                         "1": this.coseKeyType, // kty
                         "3": this.coseKeyAlg, // alg
                         "-1": 6, // crv
-                        "-2": b64toBA(b64utob64(jwkPK.x))// xCoordinate
+                        "-2": enc.b64uToBytes(jwkPK.x)// xCoordinate
                 };
             });
         },
@@ -335,7 +339,7 @@ const SUPPORTED_ALGS = [
                     "verify"
                 ],
                 "kty": "OKP",
-                "x": hextob64u(BAtohex(coseKey["-2"]))
+                "x": enc.bytesToB64u(coseKey["-2"])
             };
             return crypto.subtle.importKey(
                 "jwk",
@@ -371,8 +375,8 @@ const SUPPORTED_ALGS = [
                         "1": this.coseKeyType, // kty
                         "3": this.coseKeyAlg, // alg
                         "-1": 2, // crv
-                        "-2": b64toBA(b64utob64(jwkPK.x)), // xCoordinate
-                        "-3": b64toBA(b64utob64(jwkPK.y)) // yCoordinate
+                        "-2": enc.b64uToBytes(jwkPK.x), // xCoordinate
+                        "-3": enc.b64uToBytes(jwkPK.y) // yCoordinate
                 };
             });
         },
@@ -384,8 +388,8 @@ const SUPPORTED_ALGS = [
                         "verify"
                     ],
                     "ext": true,
-                    "x": hextob64u(BAtohex(coseKey["-2"])),
-                    "y": hextob64u(BAtohex(coseKey["-3"]))
+                    "x": enc.bytesToB64u(coseKey["-2"]),
+                    "y": enc.bytesToB64u(coseKey["-3"])
                 };
             return crypto.subtle.importKey(
                 "jwk",
@@ -421,8 +425,8 @@ const SUPPORTED_ALGS = [
                         "1": this.coseKeyType, // kty
                         "3": this.coseKeyAlg, // alg
                         "-1": 3, // crv
-                        "-2": b64toBA(b64utob64(jwkPK.x)), // xCoordinate
-                        "-3": b64toBA(b64utob64(jwkPK.y)) // yCoordinate
+                        "-2": enc.b64uToBytes(jwkPK.x), // xCoordinate
+                        "-3": enc.b64uToBytes(jwkPK.y) // yCoordinate
                 };
             });
         },
@@ -434,8 +438,8 @@ const SUPPORTED_ALGS = [
                         "verify"
                     ],
                     "ext": true,
-                    "x": hextob64u(BAtohex(coseKey["-2"])),
-                    "y": hextob64u(BAtohex(coseKey["-3"]))
+                    "x": enc.bytesToB64u(coseKey["-2"]),
+                    "y": enc.bytesToB64u(coseKey["-3"])
                 };
             return crypto.subtle.importKey(
                 "jwk",
@@ -460,11 +464,11 @@ const SUPPORTED_ALGS = [
         },
         signParams: {
             name: 'RSA-PSS',
-            saltLength: 32 // from https://www.rfc-editor.org/rfc/rfc8230.html#section-2
+            saltLength: 32 // from https://www.rfc-editor.org/rfc/rfc8230.html#section-2 
         },
         verifyParams: {
             name: 'RSA-PSS',
-            saltLength: 32 // from https://www.rfc-editor.org/rfc/rfc8230.html#section-2
+            saltLength: 32 // from https://www.rfc-editor.org/rfc/rfc8230.html#section-2 
         },
         getPublicKeyCOSE: function(kp) {
             return crypto.subtle.exportKey('jwk', (kp instanceof CryptoKey ? kp : kp.publicKey))
@@ -472,7 +476,7 @@ const SUPPORTED_ALGS = [
                 return {
                         "1": this.coseKeyType, // kty
                         "3": this.coseKeyAlg, // alg
-                        "-1": b64toBA(b64utob64(jwkPK.n)), // n
+                        "-1": enc.b64uToBytes(jwkPK.n), // n
                         "-2": [1,0,1], // exponent 65537
                 };
             });
@@ -480,13 +484,13 @@ const SUPPORTED_ALGS = [
         getPublicKeyFromCOSE: function(coseKey) {
             let jwkPk = {
                     "alg": this.name,
-                    "e": hextob64u(BAtohex(coseKey["-2"])),
+                    "e": enc.bytesToB64u(coseKey["-2"]),
                     "ext": true,
                     "key_ops": [
                         "verify"
                     ],
                     "kty": "RSA",
-                    "n": hextob64u(BAtohex(coseKey["-1"]))
+                    "n": enc.bytesToB64u(coseKey["-1"])
                 };
             return crypto.subtle.importKey(
                 "jwk",
@@ -515,7 +519,7 @@ const SUPPORTED_ALGS = [
         },
         verifyParams: {
             name: 'RSA-PSS',
-            saltLength: 48 // from https://www.rfc-editor.org/rfc/rfc8230.html#section-2
+            saltLength: 48 // from https://www.rfc-editor.org/rfc/rfc8230.html#section-2 
         },
         getPublicKeyCOSE: function(kp) {
             return crypto.subtle.exportKey('jwk', (kp instanceof CryptoKey ? kp : kp.publicKey))
@@ -523,7 +527,7 @@ const SUPPORTED_ALGS = [
                 return {
                         "1": this.coseKeyType, // kty
                         "3": this.coseKeyAlg, // alg
-                        "-1": b64toBA(b64utob64(jwkPK.n)), // n
+                        "-1": enc.b64uToBytes(jwkPK.n), // n
                         "-2": [1,0,1], // exponent 65537
                 };
             });
@@ -531,13 +535,13 @@ const SUPPORTED_ALGS = [
         getPublicKeyFromCOSE: function(coseKey) {
             let jwkPk = {
                     "alg": this.name,
-                    "e": hextob64u(BAtohex(coseKey["-2"])),
+                    "e": enc.bytesToB64u(coseKey["-2"]),
                     "ext": true,
                     "key_ops": [
                         "verify"
                     ],
                     "kty": "RSA",
-                    "n": hextob64u(BAtohex(coseKey["-1"]))
+                    "n": enc.bytesToB64u(coseKey["-1"])
                 };
             return crypto.subtle.importKey(
                 "jwk",
@@ -574,7 +578,7 @@ const SUPPORTED_ALGS = [
                 return {
                         "1": this.coseKeyType, // kty
                         "3": this.coseKeyAlg, // alg
-                        "-1": b64toBA(b64utob64(jwkPK.n)), // n
+                        "-1": enc.b64uToBytes(jwkPK.n), // n
                         "-2": [1,0,1], // exponent 65537
                 };
             });
@@ -582,13 +586,13 @@ const SUPPORTED_ALGS = [
         getPublicKeyFromCOSE: function(coseKey) {
             let jwkPk = {
                     "alg": this.name,
-                    "e": hextob64u(BAtohex(coseKey["-2"])),
+                    "e": enc.bytesToB64u(coseKey["-2"]),
                     "ext": true,
                     "key_ops": [
                         "verify"
                     ],
                     "kty": "RSA",
-                    "n": hextob64u(BAtohex(coseKey["-1"]))
+                    "n": enc.bytesToB64u(coseKey["-1"])
                 };
             return crypto.subtle.importKey(
                 "jwk",
@@ -614,7 +618,7 @@ const SUPPORTED_ALGS = [
                 return {
                         "1": this.coseKeyType, // kty
                         "3": this.coseKeyAlg, // alg
-                        "-1": b64toBA(b64utob64(jwkPK.pub)) // pub
+                        "-1": enc.b64uToBytes(jwkPK.pub) // pub
                 };
             });
         },
@@ -626,7 +630,7 @@ const SUPPORTED_ALGS = [
                 "ext": true,
                 "kty": "AKP",
                 "alg": this.name,
-                "pub": hextob64u(BAtohex(coseKey["-1"]))
+                "pub": enc.bytesToB64u(coseKey["-1"])
             };
             return crypto.subtle.importKey(
                 "jwk",
@@ -652,7 +656,7 @@ const SUPPORTED_ALGS = [
                 return {
                         "1": this.coseKeyType, // kty
                         "3": this.coseKeyAlg, // alg
-                        "-1": b64toBA(b64utob64(jwkPK.pub)) // pub
+                        "-1": enc.b64uToBytes(jwkPK.pub) // pub
                 };
             });
         },
@@ -664,7 +668,7 @@ const SUPPORTED_ALGS = [
                 "ext": true,
                 "kty": "AKP",
                 "alg": this.name,
-                "pub": hextob64u(BAtohex(coseKey["-1"]))
+                "pub": enc.bytesToB64u(coseKey["-1"])
             };
             return crypto.subtle.importKey(
                 "jwk",
@@ -690,7 +694,7 @@ const SUPPORTED_ALGS = [
                 return {
                         "1": this.coseKeyType, // kty
                         "3": this.coseKeyAlg, // alg
-                        "-1": b64toBA(b64utob64(jwkPK.pub)) // pub
+                        "-1": enc.b64uToBytes(jwkPK.pub) // pub
                 };
             });
         },
@@ -702,7 +706,7 @@ const SUPPORTED_ALGS = [
                 "ext": true,
                 "kty": "AKP",
                 "alg": this.name,
-                "pub": hextob64u(BAtohex(coseKey["-1"]))
+                "pub": enc.bytesToB64u(coseKey["-1"])
             };
             return crypto.subtle.importKey(
                 "jwk",
@@ -787,7 +791,7 @@ function getPrivateKeyHex(kp) {
     let privKey = (kp instanceof CryptoKey) ? kp : kp.privateKey;
     return crypto.subtle.exportKey('pkcs8', privKey)
     .then((privKeyAB) => {
-        return BAtohex(bytesFromArray(new Uint8Array(privKeyAB), 0, -1));
+        return enc.bytesToHex(privKeyAB);
     });
 }
 
@@ -800,7 +804,7 @@ function getPublicKeyHex(kp) {
     let pubKey = (kp instanceof CryptoKey) ? kp : kp.publicKey;
     return crypto.subtle.exportKey('spki', pubKey)
     .then((pubKeyAB) => {
-        return BAtohex(bytesFromArray(new Uint8Array(pubKeyAB), 0, -1));
+        return enc.bytesToHex(pubKeyAB);
     });
 }
 
@@ -816,10 +820,9 @@ function subtleKeyToPEM(k) {
 
     return crypto.subtle.exportKey(k.type == "private" ? 'pkcs8' : 'spki', k)
     .then((pemStrAB) => {
-        // convert the bytes from the ArrayBuffer into a single hex string
-        return hextob64(BAtohex(bytesFromArray(new Uint8Array(pemStrAB), 0, -1)));
+        return enc.bytesToB64(pemStrAB);
     }).then((pemStr) => {
-        // add the prefix and suffix, and split the hex string into 64 character lines
+        // add the prefix and suffix, and split the base64 string into 64 character lines
         return prefix + pemStr.match(/.{1,64}/g).join('\n') + suffix;
     });
 }
@@ -861,8 +864,8 @@ function getPrivateKeyFromHex(algId, hex) {
         let supportedAlgInfo = SUPPORTED_ALGS.find(alg => alg.algId === algId);
         if (supportedAlgInfo) {
             crypto.subtle.importKey(
-                "pkcs8", 
-                new Uint8Array(b64toBA(hextob64(hex))),
+                "pkcs8",
+                new Uint8Array(enc.hexToBytes(hex)),
                 supportedAlgInfo.createParams,
                 true,
                 ["sign"]
@@ -891,8 +894,8 @@ function getPublicKeyFromHex(algId, hex) {
         let supportedAlgInfo = SUPPORTED_ALGS.find(alg => alg.algId === algId);
         if (supportedAlgInfo) {
             crypto.subtle.importKey(
-                "spki", 
-                new Uint8Array(b64toBA(hextob64(hex))),
+                "spki",
+                new Uint8Array(enc.hexToBytes(hex)),
                 supportedAlgInfo.createParams,
                 true,
                 ["verify"]
@@ -1024,11 +1027,13 @@ function getPublicKeyFromCertBytes(cert, verificationAlgorithmId) {
             let spkiAlgorithm = x509Cert.tbsCertificate.subjectPublicKeyInfo.algorithm.algorithm;
             if (supportedSPKIAlgorithms.indexOf(spkiAlgorithm) < 0) {
                 reject("Certificate subject public key algorithm " + spkiAlgorithm + " is not supported yet.");
+                return;
             }
 
             let supportedAlgInfo = SUPPORTED_ALGS.find(alg => alg.algId === verificationAlgorithmId);
             if (supportedAlgInfo == null) {
                 reject("Verification algorithm " + verificationAlgorithmId + " is not supported.");
+                return;
             }
 
             crypto.subtle.importKey(
@@ -1085,7 +1090,7 @@ function signBytesWithPrivateKey(algId, privateKey, data) {
         let result = null;
         if (algId === -7 || algId == -35 || algId == -36) {
             // Extract r and s and format in ASN1
-            let signatureHex = BAtohex(bytesFromArray(new Uint8Array(sigArrayBuffer), 0, -1));
+            let signatureHex = enc.bytesToHex(sigArrayBuffer);
             let r = signatureHex.substring(0, signatureHex.length/2);
             let s = signatureHex.substring(signatureHex.length/2);
             let rPre = true;
@@ -1118,11 +1123,11 @@ function signBytesWithPrivateKey(algId, privateKey, data) {
             // encode into a sequence
             let der = '30' + asn1encodeLengthAsHex(payloadHex.length/2) + payloadHex;
 
-            // convert hex asn1 to base64url
-            result = b64toBA(hextob64(der));
+            // convert hex asn1 to byte array
+            result = enc.hexToBytes(der);
         } else {
             // for all other signature types, just supply raw signature output in base64url format
-            result = bytesFromArray(new Uint8Array(sigArrayBuffer), 0, -1);
+            result = enc.arrayBufferToBytes(sigArrayBuffer);
         }
         return result;
     });
@@ -1176,6 +1181,15 @@ async function validateSignature(algId, publicKey, sigBaseBytes, sigBytes) {
             }
 
             if (xBytes != null && yBytes != null) {
+                // WebCrypto wants r and s as fixed-width big-endian values (the curve's field size), so restore any
+                // leading zero bytes that were stripped above
+                let componentLength = (algId == -7) ? 32 : ((algId == -35) ? 48 : 66);
+                while (xBytes.length < componentLength) {
+                    xBytes = [0].concat(xBytes);
+                }
+                while (yBytes.length < componentLength) {
+                    yBytes = [0].concat(yBytes);
+                }
                 // join x and y into an array of bytes and set as ArrayBuffer
                 sigAB = new Uint8Array(xBytes.concat(yBytes)).buffer;
             } else {
@@ -1211,11 +1225,11 @@ function calculateSKI(certBytes) {
         { name: 'SHA-1' },
         new Uint8Array(parsedCertificate.tbsCertificate.subjectPublicKeyInfo.bits.bytes)
     ).then(skiBytesAB => {
-        return BAtohex(bytesFromArray(new Uint8Array(skiBytesAB), 0, -1));
+        return enc.bytesToHex(skiBytesAB);
     });
 }
 
-module.exports = {
+return {
     init: init,
     supportsPubKeyCredParam: supportsPubKeyCredParam,
     generateKeypair: generateKeypair,
@@ -1233,4 +1247,6 @@ module.exports = {
     signBytesWithPrivateKey: signBytesWithPrivateKey,
     validateSignature: validateSignature,
     calculateSKI: calculateSKI
-}
+};
+
+});
