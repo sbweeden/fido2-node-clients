@@ -30,7 +30,7 @@ const { execFileSync } = require('node:child_process');
 
 const cbor = require('cbor');
 const fidoutils = require('../fidoutils.js');
-const mycertutil = require('../mycertutil.js');
+const mymtcutil = require('../mymtcutil.js');
 const mykeyutil = require('../mykeyutil.js');
 
 //
@@ -119,7 +119,7 @@ test('generator: emits consistent MDS3 metadata and client configuration, and is
     assert.equal(subtree.end - subtree.start, 1024);
     const rootHash = Buffer.from(subtree.rootHash, 'base64');
     assert.equal(rootHash.length, 32);
-    const checkpoint = mycertutil.buildFidoMtcSubtreeCheckpoint({
+    const checkpoint = mymtcutil.buildFidoMtcSubtreeCheckpoint({
         caId, logNumber: subtree.logNumber, start: subtree.start, end: subtree.end, rootHash
     });
     assert.equal(checkpoint.length, 85);
@@ -130,7 +130,7 @@ test('generator: emits consistent MDS3 metadata and client configuration, and is
     assert.equal(serial, (BigInt(subtree.logNumber) << 48n) | (serial & 0xFFFFFFFFFFFFn));
     const coseKeyBytes = Buffer.from(batchKey.coseKey, 'base64');
     assert.equal(coseKeyBytes.toString('hex'), mtcConfig.coseKey);
-    const entry = mycertutil.buildFidoMtcLogEntry({
+    const entry = mymtcutil.buildFidoMtcLogEntry({
         caId, serial, notBefore: batchKey.notBefore, notAfter: batchKey.notAfter,
         aaguid: Buffer.from(metadata.aaguid.replaceAll('-', ''), 'hex'), coseKeyBytes
     });
@@ -140,8 +140,8 @@ test('generator: emits consistent MDS3 metadata and client configuration, and is
     assert.equal(proofBytes.toString('hex'), mtcConfig.mtcProof);
     const proof = [];
     for (let i = 0; i < proofBytes.length; i += 32) proof.push(proofBytes.subarray(i, i + 32));
-    assert.equal(mycertutil.verifyRFC9162MerkleProof({
-        leafHash: mycertutil.computeFidoMtcLeafHash(entry), proof, leafIndex: serial & 0xFFFFFFFFFFFFn,
+    assert.equal(mymtcutil.verifyRFC9162MerkleProof({
+        leafHash: mymtcutil.computeFidoMtcLeafHash(entry), proof, leafIndex: serial & 0xFFFFFFFFFFFFn,
         start: subtree.start, end: subtree.end, rootHash
     }), true);
     assert.equal(rootHash.toString('hex'), mtcConfig.rootHash);
@@ -426,7 +426,7 @@ test('Test 3f: tampered checkpoint is rejected', async () => {
     // attacker re-signs the checkpoint (valid root hash) with its own ML-DSA-87 key, which is not the vendor root
     const attacker = crypto.generateKeyPairSync('ml-dsa-87');
     const subtree = metadata.mtcTrustAnchors[0].subtrees[0];
-    const checkpoint = mycertutil.buildFidoMtcSubtreeCheckpoint({
+    const checkpoint = mymtcutil.buildFidoMtcSubtreeCheckpoint({
         caId: Buffer.from(metadata.mtcTrustAnchors[0].caId, 'base64'), logNumber: subtree.logNumber,
         start: subtree.start, end: subtree.end, rootHash: Buffer.from(subtree.rootHash, 'base64')
     });

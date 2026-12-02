@@ -20,7 +20,7 @@ const jsrsasign = require('jsrsasign'); // https://www.npmjs.com/package/jsrsasi
 const crypto = require('node:crypto');
 const cbor = require('cbor'); // https://www.npmjs.com/package/cbor
 const fidoutils = require('../fidoutils.js');
-const mycertutil = require('../mycertutil.js');
+const mymtcutil = require('../mymtcutil.js');
 const mykeyutil = require('../mykeyutil.js');
 
 let ROOTCACERT="rootCA.pem"
@@ -101,7 +101,7 @@ function generateRandomSerialNumberHex() {
 }
 
 //
-// Merkle Tree Certificate (MTC) generation. Uses only node:crypto, Buffer and the helpers in mycertutil.js and
+// Merkle Tree Certificate (MTC) generation. Uses only node:crypto, Buffer and the helpers in mymtcutil.js and
 // mykeyutil.js (no jsrsasign). All progress is logged to stderr so that stdout is only ever the JSON config.
 //
 
@@ -281,7 +281,7 @@ function generateMTC() {
         const leafHashes = [];
         for (let i = MTC_SUBTREE_START; i < MTC_SUBTREE_END; i++) {
             if (i === MTC_LEAF_INDEX) {
-                const logEntry = mycertutil.buildFidoMtcLogEntry({
+                const logEntry = mymtcutil.buildFidoMtcLogEntry({
                     caId: MTC_CA_ID,
                     serial: serial,
                     notBefore: notBefore,
@@ -291,22 +291,22 @@ function generateMTC() {
                     coseKeyBytes: coseKeyBytes,
                     extensions: null
                 });
-                leafHashes.push(mycertutil.computeFidoMtcLeafHash(logEntry));
+                leafHashes.push(mymtcutil.computeFidoMtcLeafHash(logEntry));
             } else {
-                leafHashes.push(mycertutil.computeFidoMtcLeafHash(Buffer.from("FIDOTEST-MTC-PLACEHOLDER-LEAF-" + i, "ascii")));
+                leafHashes.push(mymtcutil.computeFidoMtcLeafHash(Buffer.from("FIDOTEST-MTC-PLACEHOLDER-LEAF-" + i, "ascii")));
             }
         }
-        const tree = mycertutil.buildRFC9162MerkleTree(leafHashes);
+        const tree = mymtcutil.buildRFC9162MerkleTree(leafHashes);
         const relIndex = MTC_LEAF_INDEX - MTC_SUBTREE_START;
         const proof = tree.getProof(relIndex);
-        if (!mycertutil.verifyRFC9162MerkleProof({
+        if (!mymtcutil.verifyRFC9162MerkleProof({
             leafHash: leafHashes[relIndex], proof: proof, leafIndex: MTC_LEAF_INDEX,
             start: MTC_SUBTREE_START, end: MTC_SUBTREE_END, rootHash: tree.rootHash })) {
             throw new Error("Generated Merkle inclusion proof failed verification");
         }
 
         // sign the subtree checkpoint with the root CA key
-        const checkpoint = mycertutil.buildFidoMtcSubtreeCheckpoint({
+        const checkpoint = mymtcutil.buildFidoMtcSubtreeCheckpoint({
             caId: MTC_CA_ID,
             logNumber: MTC_LOG_NUMBER,
             start: MTC_SUBTREE_START,

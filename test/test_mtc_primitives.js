@@ -1,6 +1,6 @@
 // test/test_mtc_primitives.js
 //
-// Unit tests for the MTC (Merkle Tree Certificate) primitives in mycertutil.js and mykeyutil.js.
+// Unit tests for the MTC (Merkle Tree Certificate) primitives in mymtcutil.js and mykeyutil.js.
 // Run with: node --test test/test_mtc_primitives.js   (or: npm run test:mtc-primitives)
 
 const test = require('node:test');
@@ -10,6 +10,7 @@ const crypto = require('node:crypto');
 const cbor = require('cbor');
 const fidoutils = require('../fidoutils.js');
 const mycertutil = require('../mycertutil.js');
+const mymtcutil = require('../mymtcutil.js');
 const mykeyutil = require('../mykeyutil.js');
 
 function sha256(buf) {
@@ -19,7 +20,7 @@ function sha256(buf) {
 /*
  * Independent reference implementation of RFC 9162 §2.1.1 MTH() and §2.1.3.1 PATH(), written directly from the
  * RFC text (recursive definition, largest power of two smaller than n), used to cross-check the merkletreejs based
- * implementation in mycertutil.js.
+ * implementation in mymtcutil.js.
  */
 function largestPowerOfTwoLessThan(n) {
     let k = 1;
@@ -52,7 +53,7 @@ function refPath(m, leafHashes) {
 function makeLeafHashes(n) {
     const result = [];
     for (let i = 0; i < n; i++) {
-        result.push(mycertutil.computeFidoMtcLeafHash(Buffer.from("entry-" + i)));
+        result.push(mymtcutil.computeFidoMtcLeafHash(Buffer.from("entry-" + i)));
     }
     return result;
 }
@@ -63,7 +64,7 @@ function makeLeafHashes(n) {
 test('buildFidoMtcSubtreeCheckpoint: exact layout for a 5 byte caId (85 bytes)', () => {
     const caId = Buffer.from('83993f0101', 'hex');
     const rootHash = Buffer.alloc(32, 0xab);
-    const cp = mycertutil.buildFidoMtcSubtreeCheckpoint({
+    const cp = mymtcutil.buildFidoMtcSubtreeCheckpoint({
         caId, logNumber: 0x0102, start: 0, end: 1024, rootHash
     });
 
@@ -85,12 +86,12 @@ test('buildFidoMtcSubtreeCheckpoint: exact layout for a 5 byte caId (85 bytes)',
 test('buildFidoMtcSubtreeCheckpoint: size is 80 + len(caId) and accepts Uint8Array/bigint inputs', () => {
     const rootHash = new Uint8Array(32).fill(1);
     for (const n of [0, 1, 5, 20]) {
-        const cp = mycertutil.buildFidoMtcSubtreeCheckpoint({
+        const cp = mymtcutil.buildFidoMtcSubtreeCheckpoint({
             caId: new Uint8Array(n).fill(7), logNumber: 65535, start: 5n, end: (1n << 48n) - 1n, rootHash
         });
         assert.equal(cp.length, 80 + n);
     }
-    const cp = mycertutil.buildFidoMtcSubtreeCheckpoint({
+    const cp = mymtcutil.buildFidoMtcSubtreeCheckpoint({
         caId: [1, 2, 3], logNumber: 1, start: 0, end: (1n << 48n) - 1n, rootHash
     });
     assert.equal(cp.subarray(cp.length - 32 - 6, cp.length - 32).toString('hex'), 'ffffffffffff');
@@ -98,16 +99,16 @@ test('buildFidoMtcSubtreeCheckpoint: size is 80 + len(caId) and accepts Uint8Arr
 
 test('buildFidoMtcSubtreeCheckpoint: rejects invalid inputs', () => {
     const base = { caId: Buffer.from('0102030405', 'hex'), logNumber: 0, start: 0, end: 1, rootHash: Buffer.alloc(32) };
-    assert.doesNotThrow(() => mycertutil.buildFidoMtcSubtreeCheckpoint(base));
-    assert.throws(() => mycertutil.buildFidoMtcSubtreeCheckpoint({ ...base, rootHash: Buffer.alloc(31) }), RangeError);
-    assert.throws(() => mycertutil.buildFidoMtcSubtreeCheckpoint({ ...base, rootHash: 'abcd' }), TypeError);
-    assert.throws(() => mycertutil.buildFidoMtcSubtreeCheckpoint({ ...base, logNumber: 65536 }), RangeError);
-    assert.throws(() => mycertutil.buildFidoMtcSubtreeCheckpoint({ ...base, logNumber: -1 }), RangeError);
-    assert.throws(() => mycertutil.buildFidoMtcSubtreeCheckpoint({ ...base, start: 1, end: 1 }), RangeError);
-    assert.throws(() => mycertutil.buildFidoMtcSubtreeCheckpoint({ ...base, start: 2, end: 1 }), RangeError);
-    assert.throws(() => mycertutil.buildFidoMtcSubtreeCheckpoint({ ...base, end: 1n << 48n }), RangeError);
-    assert.throws(() => mycertutil.buildFidoMtcSubtreeCheckpoint({ ...base, caId: null }), TypeError);
-    assert.throws(() => mycertutil.buildFidoMtcSubtreeCheckpoint({ ...base, start: 1.5 }), RangeError);
+    assert.doesNotThrow(() => mymtcutil.buildFidoMtcSubtreeCheckpoint(base));
+    assert.throws(() => mymtcutil.buildFidoMtcSubtreeCheckpoint({ ...base, rootHash: Buffer.alloc(31) }), RangeError);
+    assert.throws(() => mymtcutil.buildFidoMtcSubtreeCheckpoint({ ...base, rootHash: 'abcd' }), TypeError);
+    assert.throws(() => mymtcutil.buildFidoMtcSubtreeCheckpoint({ ...base, logNumber: 65536 }), RangeError);
+    assert.throws(() => mymtcutil.buildFidoMtcSubtreeCheckpoint({ ...base, logNumber: -1 }), RangeError);
+    assert.throws(() => mymtcutil.buildFidoMtcSubtreeCheckpoint({ ...base, start: 1, end: 1 }), RangeError);
+    assert.throws(() => mymtcutil.buildFidoMtcSubtreeCheckpoint({ ...base, start: 2, end: 1 }), RangeError);
+    assert.throws(() => mymtcutil.buildFidoMtcSubtreeCheckpoint({ ...base, end: 1n << 48n }), RangeError);
+    assert.throws(() => mymtcutil.buildFidoMtcSubtreeCheckpoint({ ...base, caId: null }), TypeError);
+    assert.throws(() => mymtcutil.buildFidoMtcSubtreeCheckpoint({ ...base, start: 1.5 }), RangeError);
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -122,7 +123,7 @@ const ENTRY_INPUT = {
 };
 
 test('buildFidoMtcLogEntry: exact layout with defaults (fw=null, ext empty, notAfter sentinel)', () => {
-    const entry = mycertutil.buildFidoMtcLogEntry(ENTRY_INPUT);
+    const entry = mymtcutil.buildFidoMtcLogEntry(ENTRY_INPUT);
     const expected = Buffer.concat([
         Buffer.from('0005', 'hex'),
         Buffer.from('83993f0101', 'hex'),
@@ -141,7 +142,7 @@ test('buildFidoMtcLogEntry: exact layout with defaults (fw=null, ext empty, notA
 
 test('buildFidoMtcLogEntry: firmwareVersion, explicit notAfter and extensions', () => {
     const ext = Buffer.from('deadbeef', 'hex');
-    const entry = mycertutil.buildFidoMtcLogEntry({
+    const entry = mymtcutil.buildFidoMtcLogEntry({
         ...ENTRY_INPUT, firmwareVersion: 0x0102030405, notAfter: 1800000000, extensions: ext
     });
     // 76 + N + 9 (fw) + M
@@ -155,35 +156,35 @@ test('buildFidoMtcLogEntry: firmwareVersion, explicit notAfter and extensions', 
 });
 
 test('buildFidoMtcLogEntry: firmwareVersion 0 is distinct from no firmwareVersion', () => {
-    const none = mycertutil.buildFidoMtcLogEntry(ENTRY_INPUT);
-    const zero = mycertutil.buildFidoMtcLogEntry({ ...ENTRY_INPUT, firmwareVersion: 0 });
+    const none = mymtcutil.buildFidoMtcLogEntry(ENTRY_INPUT);
+    const zero = mymtcutil.buildFidoMtcLogEntry({ ...ENTRY_INPUT, firmwareVersion: 0 });
     assert.equal(zero.length, none.length + 8);
     assert.notEqual(zero.toString('hex'), none.toString('hex'));
 });
 
 test('buildFidoMtcLogEntry: accepts max uint64 serial as bigint and rejects out of range values', () => {
-    const entry = mycertutil.buildFidoMtcLogEntry({ ...ENTRY_INPUT, serial: (1n << 64n) - 1n });
+    const entry = mymtcutil.buildFidoMtcLogEntry({ ...ENTRY_INPUT, serial: (1n << 64n) - 1n });
     assert.equal(entry.subarray(7, 15).toString('hex'), 'ffffffffffffffff');
 
-    assert.throws(() => mycertutil.buildFidoMtcLogEntry({ ...ENTRY_INPUT, serial: 1n << 64n }), RangeError);
-    assert.throws(() => mycertutil.buildFidoMtcLogEntry({ ...ENTRY_INPUT, serial: -1 }), RangeError);
+    assert.throws(() => mymtcutil.buildFidoMtcLogEntry({ ...ENTRY_INPUT, serial: 1n << 64n }), RangeError);
+    assert.throws(() => mymtcutil.buildFidoMtcLogEntry({ ...ENTRY_INPUT, serial: -1 }), RangeError);
     // numbers beyond the safe integer range would silently lose precision
-    assert.throws(() => mycertutil.buildFidoMtcLogEntry({ ...ENTRY_INPUT, serial: 2 ** 60 }), RangeError);
-    assert.throws(() => mycertutil.buildFidoMtcLogEntry({ ...ENTRY_INPUT, serial: "7" }), TypeError);
-    assert.throws(() => mycertutil.buildFidoMtcLogEntry({ ...ENTRY_INPUT, notBefore: undefined }), TypeError);
-    assert.throws(() => mycertutil.buildFidoMtcLogEntry({ ...ENTRY_INPUT, firmwareVersion: -1 }), RangeError);
+    assert.throws(() => mymtcutil.buildFidoMtcLogEntry({ ...ENTRY_INPUT, serial: 2 ** 60 }), RangeError);
+    assert.throws(() => mymtcutil.buildFidoMtcLogEntry({ ...ENTRY_INPUT, serial: "7" }), TypeError);
+    assert.throws(() => mymtcutil.buildFidoMtcLogEntry({ ...ENTRY_INPUT, notBefore: undefined }), TypeError);
+    assert.throws(() => mymtcutil.buildFidoMtcLogEntry({ ...ENTRY_INPUT, firmwareVersion: -1 }), RangeError);
 });
 
 test('buildFidoMtcLogEntry: rejects invalid aaguid, coseKeyBytes, extensions', () => {
-    assert.throws(() => mycertutil.buildFidoMtcLogEntry({ ...ENTRY_INPUT, aaguid: Buffer.alloc(15) }), RangeError);
-    assert.throws(() => mycertutil.buildFidoMtcLogEntry({ ...ENTRY_INPUT, aaguid: undefined }), TypeError);
-    assert.throws(() => mycertutil.buildFidoMtcLogEntry({ ...ENTRY_INPUT, coseKeyBytes: Buffer.alloc(0) }), RangeError);
-    assert.throws(() => mycertutil.buildFidoMtcLogEntry({ ...ENTRY_INPUT, coseKeyBytes: undefined }), TypeError);
-    assert.throws(() => mycertutil.buildFidoMtcLogEntry({ ...ENTRY_INPUT, extensions: Buffer.alloc(65536) }), RangeError);
+    assert.throws(() => mymtcutil.buildFidoMtcLogEntry({ ...ENTRY_INPUT, aaguid: Buffer.alloc(15) }), RangeError);
+    assert.throws(() => mymtcutil.buildFidoMtcLogEntry({ ...ENTRY_INPUT, aaguid: undefined }), TypeError);
+    assert.throws(() => mymtcutil.buildFidoMtcLogEntry({ ...ENTRY_INPUT, coseKeyBytes: Buffer.alloc(0) }), RangeError);
+    assert.throws(() => mymtcutil.buildFidoMtcLogEntry({ ...ENTRY_INPUT, coseKeyBytes: undefined }), TypeError);
+    assert.throws(() => mymtcutil.buildFidoMtcLogEntry({ ...ENTRY_INPUT, extensions: Buffer.alloc(65536) }), RangeError);
 });
 
 test('buildFidoMtcLogEntry: every committed field changes the entry', () => {
-    const base = mycertutil.buildFidoMtcLogEntry(ENTRY_INPUT).toString('hex');
+    const base = mymtcutil.buildFidoMtcLogEntry(ENTRY_INPUT).toString('hex');
     const variants = [
         { caId: Buffer.from('83993f0102', 'hex') },
         { serial: ENTRY_INPUT.serial + 1n },
@@ -195,24 +196,24 @@ test('buildFidoMtcLogEntry: every committed field changes the entry', () => {
         { extensions: Buffer.from('00', 'hex') }
     ];
     for (const v of variants) {
-        assert.notEqual(mycertutil.buildFidoMtcLogEntry({ ...ENTRY_INPUT, ...v }).toString('hex'), base, JSON.stringify(Object.keys(v)));
+        assert.notEqual(mymtcutil.buildFidoMtcLogEntry({ ...ENTRY_INPUT, ...v }).toString('hex'), base, JSON.stringify(Object.keys(v)));
     }
 });
 
 test('computeFidoMtcLeafHash: SHA-256(0x00 || entry), with known SHA-256 vectors', () => {
     // SHA-256(0x00) - empty entry
-    assert.equal(mycertutil.computeFidoMtcLeafHash(Buffer.alloc(0)).toString('hex'),
+    assert.equal(mymtcutil.computeFidoMtcLeafHash(Buffer.alloc(0)).toString('hex'),
         '6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d');
 
-    const entry = mycertutil.buildFidoMtcLogEntry(ENTRY_INPUT);
-    const h = mycertutil.computeFidoMtcLeafHash(entry);
+    const entry = mymtcutil.buildFidoMtcLogEntry(ENTRY_INPUT);
+    const h = mymtcutil.computeFidoMtcLeafHash(entry);
     assert.equal(h.length, 32);
     assert.equal(h.toString('hex'), sha256(Buffer.concat([Buffer.from([0]), entry])).toString('hex'));
     // domain separation: must differ from plain SHA-256 of the entry
     assert.notEqual(h.toString('hex'), sha256(entry).toString('hex'));
     // accepts Uint8Array too
-    assert.equal(mycertutil.computeFidoMtcLeafHash(new Uint8Array(entry)).toString('hex'), h.toString('hex'));
-    assert.throws(() => mycertutil.computeFidoMtcLeafHash("not bytes"), TypeError);
+    assert.equal(mymtcutil.computeFidoMtcLeafHash(new Uint8Array(entry)).toString('hex'), h.toString('hex'));
+    assert.throws(() => mymtcutil.computeFidoMtcLeafHash("not bytes"), TypeError);
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -236,9 +237,9 @@ const CT_ROOTS = [
 ];
 
 test('buildRFC9162MerkleTree: matches known CT root hashes for tree sizes 1..8', () => {
-    const leafHashes = CT_LEAF_INPUTS.map((h) => mycertutil.computeFidoMtcLeafHash(Buffer.from(h, 'hex')));
+    const leafHashes = CT_LEAF_INPUTS.map((h) => mymtcutil.computeFidoMtcLeafHash(Buffer.from(h, 'hex')));
     for (let n = 1; n <= 8; n++) {
-        const tree = mycertutil.buildRFC9162MerkleTree(leafHashes.slice(0, n));
+        const tree = mymtcutil.buildRFC9162MerkleTree(leafHashes.slice(0, n));
         assert.equal(tree.leafCount, n);
         assert.equal(tree.rootHash.toString('hex'), CT_ROOTS[n - 1], 'root for size ' + n);
     }
@@ -247,7 +248,7 @@ test('buildRFC9162MerkleTree: matches known CT root hashes for tree sizes 1..8',
 test('buildRFC9162MerkleTree: matches the RFC 9162 reference MTH/PATH for sizes 1..40', () => {
     for (let n = 1; n <= 40; n++) {
         const leafHashes = makeLeafHashes(n);
-        const tree = mycertutil.buildRFC9162MerkleTree(leafHashes);
+        const tree = mymtcutil.buildRFC9162MerkleTree(leafHashes);
         assert.equal(tree.rootHash.toString('hex'), refMTH(leafHashes).toString('hex'), 'root for size ' + n);
         for (let i = 0; i < n; i++) {
             const proof = tree.getProof(i);
@@ -260,15 +261,15 @@ test('buildRFC9162MerkleTree: matches the RFC 9162 reference MTH/PATH for sizes 
 
 test('buildRFC9162MerkleTree: single leaf tree has the leaf hash as root and an empty proof', () => {
     const [lh] = makeLeafHashes(1);
-    const tree = mycertutil.buildRFC9162MerkleTree([lh]);
+    const tree = mymtcutil.buildRFC9162MerkleTree([lh]);
     assert.equal(tree.rootHash.toString('hex'), lh.toString('hex'));
     assert.deepEqual(tree.getProof(0), []);
-    assert.equal(mycertutil.verifyRFC9162MerkleProof({ leafHash: lh, proof: [], leafIndex: 0, start: 0, end: 1, rootHash: lh }), true);
+    assert.equal(mymtcutil.verifyRFC9162MerkleProof({ leafHash: lh, proof: [], leafIndex: 0, start: 0, end: 1, rootHash: lh }), true);
 });
 
 test('buildRFC9162MerkleTree: two leaf tree uses the 0x01 interior node prefix', () => {
     const [a, b] = makeLeafHashes(2);
-    const tree = mycertutil.buildRFC9162MerkleTree([a, b]);
+    const tree = mymtcutil.buildRFC9162MerkleTree([a, b]);
     assert.equal(tree.rootHash.toString('hex'),
         sha256(Buffer.concat([Buffer.from([1]), a, b])).toString('hex'));
     assert.deepEqual(tree.getProof(0).map((p) => p.toString('hex')), [b.toString('hex')]);
@@ -276,12 +277,12 @@ test('buildRFC9162MerkleTree: two leaf tree uses the 0x01 interior node prefix',
 });
 
 test('buildRFC9162MerkleTree: rejects invalid inputs', () => {
-    assert.throws(() => mycertutil.buildRFC9162MerkleTree([]), TypeError);
-    assert.throws(() => mycertutil.buildRFC9162MerkleTree(null), TypeError);
-    assert.throws(() => mycertutil.buildRFC9162MerkleTree([Buffer.alloc(31)]), RangeError);
-    assert.throws(() => mycertutil.buildRFC9162MerkleTree(["abc"]), TypeError);
+    assert.throws(() => mymtcutil.buildRFC9162MerkleTree([]), TypeError);
+    assert.throws(() => mymtcutil.buildRFC9162MerkleTree(null), TypeError);
+    assert.throws(() => mymtcutil.buildRFC9162MerkleTree([Buffer.alloc(31)]), RangeError);
+    assert.throws(() => mymtcutil.buildRFC9162MerkleTree(["abc"]), TypeError);
 
-    const tree = mycertutil.buildRFC9162MerkleTree(makeLeafHashes(3));
+    const tree = mymtcutil.buildRFC9162MerkleTree(makeLeafHashes(3));
     assert.throws(() => tree.getProof(-1), RangeError);
     assert.throws(() => tree.getProof(3), RangeError);
     assert.throws(() => tree.getProof(1.5), RangeError);
@@ -290,9 +291,9 @@ test('buildRFC9162MerkleTree: rejects invalid inputs', () => {
 test('buildRFC9162MerkleTree: duplicate leaf hashes still yield the proof for the requested index', () => {
     const [a, b] = makeLeafHashes(2);
     const leaves = [a, b, a, b, a];
-    const tree = mycertutil.buildRFC9162MerkleTree(leaves);
+    const tree = mymtcutil.buildRFC9162MerkleTree(leaves);
     for (let i = 0; i < leaves.length; i++) {
-        assert.equal(mycertutil.verifyRFC9162MerkleProof({
+        assert.equal(mymtcutil.verifyRFC9162MerkleProof({
             leafHash: leaves[i], proof: tree.getProof(i), leafIndex: i, start: 0, end: leaves.length, rootHash: tree.rootHash
         }), true, 'index ' + i);
     }
@@ -304,9 +305,9 @@ test('buildRFC9162MerkleTree: duplicate leaf hashes still yield the proof for th
 test('verifyRFC9162MerkleProof: accepts every valid proof for sizes 1..40', () => {
     for (let n = 1; n <= 40; n++) {
         const leafHashes = makeLeafHashes(n);
-        const tree = mycertutil.buildRFC9162MerkleTree(leafHashes);
+        const tree = mymtcutil.buildRFC9162MerkleTree(leafHashes);
         for (let i = 0; i < n; i++) {
-            assert.equal(mycertutil.verifyRFC9162MerkleProof({
+            assert.equal(mymtcutil.verifyRFC9162MerkleProof({
                 leafHash: leafHashes[i], proof: tree.getProof(i), leafIndex: i, start: 0, end: n, rootHash: tree.rootHash
             }), true, 'size ' + n + ' index ' + i);
         }
@@ -317,27 +318,27 @@ test('verifyRFC9162MerkleProof: handles a subtree [start, end) with absolute lea
     // a subtree of 6 leaves covering absolute indexes [1024, 1030)
     const start = 1024;
     const leafHashes = makeLeafHashes(6);
-    const tree = mycertutil.buildRFC9162MerkleTree(leafHashes);
+    const tree = mymtcutil.buildRFC9162MerkleTree(leafHashes);
     for (let i = 0; i < 6; i++) {
-        assert.equal(mycertutil.verifyRFC9162MerkleProof({
+        assert.equal(mymtcutil.verifyRFC9162MerkleProof({
             leafHash: leafHashes[i], proof: tree.getProof(i), leafIndex: start + i, start, end: start + 6, rootHash: tree.rootHash
         }), true);
     }
     // the same proof presented at a different absolute index must fail
-    assert.equal(mycertutil.verifyRFC9162MerkleProof({
+    assert.equal(mymtcutil.verifyRFC9162MerkleProof({
         leafHash: leafHashes[2], proof: tree.getProof(2), leafIndex: start + 3, start, end: start + 6, rootHash: tree.rootHash
     }), false);
     // start defaults to 0
-    assert.equal(mycertutil.verifyRFC9162MerkleProof({
+    assert.equal(mymtcutil.verifyRFC9162MerkleProof({
         leafHash: leafHashes[2], proof: tree.getProof(2), leafIndex: 2, end: 6, rootHash: tree.rootHash
     }), true);
 });
 
 test('verifyRFC9162MerkleProof: supports bigint indexes up to 2^48', () => {
     const leafHashes = makeLeafHashes(5);
-    const tree = mycertutil.buildRFC9162MerkleTree(leafHashes);
+    const tree = mymtcutil.buildRFC9162MerkleTree(leafHashes);
     const start = (1n << 47n);
-    assert.equal(mycertutil.verifyRFC9162MerkleProof({
+    assert.equal(mymtcutil.verifyRFC9162MerkleProof({
         leafHash: leafHashes[4], proof: tree.getProof(4), leafIndex: start + 4n, start, end: start + 5n, rootHash: tree.rootHash
     }), true);
 });
@@ -345,51 +346,51 @@ test('verifyRFC9162MerkleProof: supports bigint indexes up to 2^48', () => {
 test('verifyRFC9162MerkleProof: rejects tampering', () => {
     const n = 11;
     const leafHashes = makeLeafHashes(n);
-    const tree = mycertutil.buildRFC9162MerkleTree(leafHashes);
+    const tree = mymtcutil.buildRFC9162MerkleTree(leafHashes);
     const idx = 6;
     const good = { leafHash: leafHashes[idx], proof: tree.getProof(idx), leafIndex: idx, start: 0, end: n, rootHash: tree.rootHash };
-    assert.equal(mycertutil.verifyRFC9162MerkleProof(good), true);
+    assert.equal(mymtcutil.verifyRFC9162MerkleProof(good), true);
 
     const flip = (buf) => { const c = Buffer.from(buf); c[0] ^= 0x01; return c; };
 
     // wrong leaf, wrong root
-    assert.equal(mycertutil.verifyRFC9162MerkleProof({ ...good, leafHash: flip(good.leafHash) }), false);
-    assert.equal(mycertutil.verifyRFC9162MerkleProof({ ...good, leafHash: leafHashes[idx + 1] }), false);
-    assert.equal(mycertutil.verifyRFC9162MerkleProof({ ...good, rootHash: flip(good.rootHash) }), false);
+    assert.equal(mymtcutil.verifyRFC9162MerkleProof({ ...good, leafHash: flip(good.leafHash) }), false);
+    assert.equal(mymtcutil.verifyRFC9162MerkleProof({ ...good, leafHash: leafHashes[idx + 1] }), false);
+    assert.equal(mymtcutil.verifyRFC9162MerkleProof({ ...good, rootHash: flip(good.rootHash) }), false);
 
     // each proof element tampered
     for (let i = 0; i < good.proof.length; i++) {
         const proof = good.proof.map((p, j) => (i === j ? flip(p) : p));
-        assert.equal(mycertutil.verifyRFC9162MerkleProof({ ...good, proof }), false, 'tampered proof element ' + i);
+        assert.equal(mymtcutil.verifyRFC9162MerkleProof({ ...good, proof }), false, 'tampered proof element ' + i);
     }
 
     // wrong index / range
     for (let i = 0; i < n; i++) {
         if (i !== idx) {
-            assert.equal(mycertutil.verifyRFC9162MerkleProof({ ...good, leafIndex: i }), false, 'wrong index ' + i);
+            assert.equal(mymtcutil.verifyRFC9162MerkleProof({ ...good, leafIndex: i }), false, 'wrong index ' + i);
         }
     }
-    assert.equal(mycertutil.verifyRFC9162MerkleProof({ ...good, leafIndex: n }), false);
+    assert.equal(mymtcutil.verifyRFC9162MerkleProof({ ...good, leafIndex: n }), false);
     // note: the tree size is not separately authenticated by the proof - the root hash is what binds the content
     // a tree size that implies a different proof length is rejected
-    assert.equal(mycertutil.verifyRFC9162MerkleProof({ ...good, end: idx + 1 }), false);
-    assert.equal(mycertutil.verifyRFC9162MerkleProof({ ...good, end: idx }), false);
-    assert.equal(mycertutil.verifyRFC9162MerkleProof({ ...good, start: 1 }), false);
+    assert.equal(mymtcutil.verifyRFC9162MerkleProof({ ...good, end: idx + 1 }), false);
+    assert.equal(mymtcutil.verifyRFC9162MerkleProof({ ...good, end: idx }), false);
+    assert.equal(mymtcutil.verifyRFC9162MerkleProof({ ...good, start: 1 }), false);
 
     // truncated, extended, and reordered proofs
-    assert.equal(mycertutil.verifyRFC9162MerkleProof({ ...good, proof: good.proof.slice(0, -1) }), false);
-    assert.equal(mycertutil.verifyRFC9162MerkleProof({ ...good, proof: good.proof.concat([good.proof[0]]) }), false);
-    assert.equal(mycertutil.verifyRFC9162MerkleProof({ ...good, proof: [...good.proof].reverse() }), false);
-    assert.equal(mycertutil.verifyRFC9162MerkleProof({ ...good, proof: [] }), false);
+    assert.equal(mymtcutil.verifyRFC9162MerkleProof({ ...good, proof: good.proof.slice(0, -1) }), false);
+    assert.equal(mymtcutil.verifyRFC9162MerkleProof({ ...good, proof: good.proof.concat([good.proof[0]]) }), false);
+    assert.equal(mymtcutil.verifyRFC9162MerkleProof({ ...good, proof: [...good.proof].reverse() }), false);
+    assert.equal(mymtcutil.verifyRFC9162MerkleProof({ ...good, proof: [] }), false);
 });
 
 test('verifyRFC9162MerkleProof: a leaf hash cannot be passed off as an interior node (second preimage)', () => {
     const leafHashes = makeLeafHashes(4);
-    const tree = mycertutil.buildRFC9162MerkleTree(leafHashes);
+    const tree = mymtcutil.buildRFC9162MerkleTree(leafHashes);
     // forge a "leaf" whose hash equals an interior node: SHA-256(0x00 || 0x01 || a || b) != SHA-256(0x01 || a || b)
     const forgedEntry = Buffer.concat([Buffer.from([0x01]), leafHashes[0], leafHashes[1]]);
-    const forgedLeaf = mycertutil.computeFidoMtcLeafHash(forgedEntry);
-    assert.equal(mycertutil.verifyRFC9162MerkleProof({
+    const forgedLeaf = mymtcutil.computeFidoMtcLeafHash(forgedEntry);
+    assert.equal(mymtcutil.verifyRFC9162MerkleProof({
         leafHash: forgedLeaf, proof: [tree.getProof(0)[1]], leafIndex: 0, start: 0, end: 2, rootHash: tree.rootHash
     }), false);
 });
@@ -397,33 +398,33 @@ test('verifyRFC9162MerkleProof: a leaf hash cannot be passed off as an interior 
 test('verifyRFC9162MerkleProof: returns false (does not throw) for malformed input', () => {
     const [lh] = makeLeafHashes(1);
     const ok = { leafHash: lh, proof: [], leafIndex: 0, start: 0, end: 1, rootHash: lh };
-    assert.equal(mycertutil.verifyRFC9162MerkleProof(ok), true);
-    assert.equal(mycertutil.verifyRFC9162MerkleProof({ ...ok, leafHash: Buffer.alloc(31) }), false);
-    assert.equal(mycertutil.verifyRFC9162MerkleProof({ ...ok, rootHash: Buffer.alloc(33) }), false);
-    assert.equal(mycertutil.verifyRFC9162MerkleProof({ ...ok, rootHash: null }), false);
-    assert.equal(mycertutil.verifyRFC9162MerkleProof({ ...ok, leafHash: undefined }), false);
-    assert.equal(mycertutil.verifyRFC9162MerkleProof({ ...ok, proof: null }), false);
-    assert.equal(mycertutil.verifyRFC9162MerkleProof({ ...ok, proof: [Buffer.alloc(31)] }), false);
-    assert.equal(mycertutil.verifyRFC9162MerkleProof({ ...ok, proof: ["abc"] }), false);
-    assert.equal(mycertutil.verifyRFC9162MerkleProof({ ...ok, leafIndex: "x" }), false);
-    assert.equal(mycertutil.verifyRFC9162MerkleProof({ ...ok, leafIndex: 1.5 }), false);
-    assert.equal(mycertutil.verifyRFC9162MerkleProof({ ...ok, end: undefined }), false);
-    assert.equal(mycertutil.verifyRFC9162MerkleProof({ ...ok, end: 0 }), false);
-    assert.equal(mycertutil.verifyRFC9162MerkleProof({ ...ok, start: -1 }), false);
+    assert.equal(mymtcutil.verifyRFC9162MerkleProof(ok), true);
+    assert.equal(mymtcutil.verifyRFC9162MerkleProof({ ...ok, leafHash: Buffer.alloc(31) }), false);
+    assert.equal(mymtcutil.verifyRFC9162MerkleProof({ ...ok, rootHash: Buffer.alloc(33) }), false);
+    assert.equal(mymtcutil.verifyRFC9162MerkleProof({ ...ok, rootHash: null }), false);
+    assert.equal(mymtcutil.verifyRFC9162MerkleProof({ ...ok, leafHash: undefined }), false);
+    assert.equal(mymtcutil.verifyRFC9162MerkleProof({ ...ok, proof: null }), false);
+    assert.equal(mymtcutil.verifyRFC9162MerkleProof({ ...ok, proof: [Buffer.alloc(31)] }), false);
+    assert.equal(mymtcutil.verifyRFC9162MerkleProof({ ...ok, proof: ["abc"] }), false);
+    assert.equal(mymtcutil.verifyRFC9162MerkleProof({ ...ok, leafIndex: "x" }), false);
+    assert.equal(mymtcutil.verifyRFC9162MerkleProof({ ...ok, leafIndex: 1.5 }), false);
+    assert.equal(mymtcutil.verifyRFC9162MerkleProof({ ...ok, end: undefined }), false);
+    assert.equal(mymtcutil.verifyRFC9162MerkleProof({ ...ok, end: 0 }), false);
+    assert.equal(mymtcutil.verifyRFC9162MerkleProof({ ...ok, start: -1 }), false);
 });
 
 test('MTC end to end: log entries -> leaf hashes -> tree -> verified proof and checkpoint', () => {
     const caId = Buffer.from('83993f0101', 'hex');
     const logNumber = 2;
     const coseKeys = [0, 1, 2, 3, 4].map((i) => Buffer.from('a30107032e20' + i.toString(16).padStart(2, '0'), 'hex'));
-    const entries = coseKeys.map((k, i) => mycertutil.buildFidoMtcLogEntry({
+    const entries = coseKeys.map((k, i) => mymtcutil.buildFidoMtcLogEntry({
         caId, serial: (BigInt(logNumber) << 48n) | BigInt(i), notBefore: 1700000000 + i,
         aaguid: Buffer.alloc(16, 0x11), coseKeyBytes: k
     }));
-    const leafHashes = entries.map((e) => mycertutil.computeFidoMtcLeafHash(e));
-    const tree = mycertutil.buildRFC9162MerkleTree(leafHashes);
+    const leafHashes = entries.map((e) => mymtcutil.computeFidoMtcLeafHash(e));
+    const tree = mymtcutil.buildRFC9162MerkleTree(leafHashes);
 
-    const checkpoint = mycertutil.buildFidoMtcSubtreeCheckpoint({
+    const checkpoint = mymtcutil.buildFidoMtcSubtreeCheckpoint({
         caId, logNumber, start: 0, end: 1024, rootHash: tree.rootHash
     });
     assert.equal(checkpoint.length, 85);
@@ -433,7 +434,7 @@ test('MTC end to end: log entries -> leaf hashes -> tree -> verified proof and c
     const serial = (BigInt(logNumber) << 48n) | 3n;
     const leafIndex = serial & 0xFFFFFFFFFFFFn;
     assert.equal(leafIndex, 3n);
-    assert.equal(mycertutil.verifyRFC9162MerkleProof({
+    assert.equal(mymtcutil.verifyRFC9162MerkleProof({
         leafHash: leafHashes[3], proof: tree.getProof(3), leafIndex, start: 0, end: 5, rootHash: tree.rootHash
     }), true);
 });
@@ -804,17 +805,17 @@ async function makeMtcFixture(batchAlg = -48, extensions = { mtcDebug: true }) {
     const coseKeyBytes = cbor.encodeCanonical(new Map([[1, 7], [3, batchAlg], [-1, batchPubBytes]]));
     const aaguidBytes = Buffer.from(MTC_AAGUID.replaceAll('-', ''), 'hex');
 
-    const leafOf = (i) => mycertutil.computeFidoMtcLeafHash(Buffer.from('placeholder-' + i));
-    const realLeaf = mycertutil.computeFidoMtcLeafHash(mycertutil.buildFidoMtcLogEntry({
+    const leafOf = (i) => mymtcutil.computeFidoMtcLeafHash(Buffer.from('placeholder-' + i));
+    const realLeaf = mymtcutil.computeFidoMtcLeafHash(mymtcutil.buildFidoMtcLogEntry({
         caId: MTC_CA_ID, serial: MTC_SERIAL, notBefore: MTC_NOT_BEFORE, notAfter: MTC_NOT_AFTER,
         aaguid: aaguidBytes, coseKeyBytes
     }));
     const leaves = [];
     for (let i = 0; i < 8; i++) leaves.push(i === MTC_LEAF_INDEX ? realLeaf : leafOf(i));
-    const tree = mycertutil.buildRFC9162MerkleTree(leaves);
+    const tree = mymtcutil.buildRFC9162MerkleTree(leaves);
     const proof = Buffer.concat(tree.getProof(MTC_LEAF_INDEX));
 
-    const checkpoint = mycertutil.buildFidoMtcSubtreeCheckpoint({
+    const checkpoint = mymtcutil.buildFidoMtcSubtreeCheckpoint({
         caId: MTC_CA_ID, logNumber: MTC_LOG_NUMBER, start: 0, end: 8, rootHash: tree.rootHash
     });
     const checkpointSig = crypto.sign(null, checkpoint, root.privateKey);

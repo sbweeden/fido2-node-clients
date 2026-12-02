@@ -3,7 +3,7 @@
 const cbor = require('cbor'); // https://www.npmjs.com/package/cbor
 const jsrsasign = require('jsrsasign'); // https://www.npmjs.com/package/jsrsasign
 const CryptoJS = require('crypto-js'); // https://www.npmjs.com/package/crypto-js
-const mycertutil = require('./mycertutil.js');
+const mymtcutil = require('./mymtcutil.js');
 const mykeyutil = require('./mykeyutil.js');
 
 // if true this hashes the private key bytes to produce a credential ID (non-reversable)
@@ -1368,7 +1368,7 @@ function mtcDecodeAttestationObject(attestationObject) {
  */
 async function mtcCheckSubtree(subtree, caId, logNumber, leafIndex, leafHash, proofChunks, rootCertsDER, mustVerifyCheckpoint) {
 	let rootHash = mtcMetaBytes(subtree.rootHash, "subtrees[].rootHash");
-	if (!mycertutil.verifyRFC9162MerkleProof({
+	if (!mymtcutil.verifyRFC9162MerkleProof({
 		leafHash: leafHash,
 		proof: proofChunks,
 		leafIndex: leafIndex,
@@ -1382,7 +1382,7 @@ async function mtcCheckSubtree(subtree, caId, logNumber, leafIndex, leafHash, pr
 		return null;
 	}
 
-	let checkpoint = mycertutil.buildFidoMtcSubtreeCheckpoint({
+	let checkpoint = mymtcutil.buildFidoMtcSubtreeCheckpoint({
 		caId: caId,
 		logNumber: logNumber,
 		start: subtree.start,
@@ -1579,7 +1579,7 @@ async function verifyMTCAttestation(attestationObject, clientDataHash, mdsMetada
 
 	let leafIndex = serial & MTC_LEAF_INDEX_MASK;
 	let logNumber = serial >> 48n;
-	let leafHash = mycertutil.computeFidoMtcLeafHash(mycertutil.buildFidoMtcLogEntry({
+	let leafHash = mymtcutil.computeFidoMtcLeafHash(mymtcutil.buildFidoMtcLogEntry({
 		caId: caId,
 		serial: serial,
 		notBefore: entry.notBefore,
