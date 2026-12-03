@@ -10,9 +10,9 @@ Follow the steps in this section for one-time setup of your client.
 
 The first step to using the assets in this repository is to generate yourself a set of attestation keys for the various attestation types supported by the client. 
 
-Two alternative yet compatible scripts have been provided to do this. 
- - [certs/generate_attestation_certs.sh](certs/generate_attestation_certs.sh), a bash script which does have a dependency `openssl` and the `jq` command line utilities.
- - [certs/generate_attestation_certs.js](certs/generate_attestation_certs.js), which you can run with NodeJS directly.
+Two alternative yet compatible scripts have been provided to do this.
+ - [certs/generate_attestation_certs.sh](certs/generate_attestation_certs.sh), a bash script which has a dependency on the `openssl` and `jq` command line utilities. It also calls `node` (Node.JS 24 or later) to generate the Merkle Tree Certificate (MTC) artifacts, see the note below.
+ - [certs/generate_attestation_certs.js](certs/generate_attestation_certs.js), which you can run with NodeJS directly and which has no dependency on the `openssl` command.
  
  The instructions here show the use and output of the bash script, but ultimately either approach will result in usable artifacts.
 
@@ -67,6 +67,8 @@ This script produces several JSON FIDO Metadata files (in MDS3 format), which ca
 The script also generates a configuration variable called `FIDO2_CLIENT_CONFIG` which will be used in the next step. This variable includes an `mtc` block in addition to the blocks for the other attestation formats.
 
 Note: the MTC artifacts (an ML-DSA-87 root CA, `rootCA-mldsa87.key`/`.pem`, an authenticator batch key `mtc-batch.key` and `mtc.aaguid`) need **OpenSSL 3.5 or later** (for ML-DSA support) and **Node.JS 24 or later** (ML-DSA in `node:crypto`). The MTC output lines in the example above are omitted for brevity.
+
+Note: the bash script is not completely independent of Node.JS. The Merkle tree, the signed subtree checkpoint, the `fidotest-mtc.json` metadata and the `mtc` block of `FIDO2_CLIENT_CONFIG` are produced by running `node generate_attestation_certs.js --mtc-only` from the bash script. If `node` 24 or later is not found on the path, the bash script prints a warning and skips all of the MTC steps. In that case the U2F, packed, TPM and self attestation artifacts are generated as normal, but `fidotest-mtc.json` is not created and `FIDO2_CLIENT_CONFIG` has no `mtc` block (so the `mtc` attestation format will not be usable). Install Node.JS 24 or later and re-run the script to add the MTC artifacts; the script is idempotent so existing artifacts are left alone.
 
 Note: There is also a Node.JS equivalent of the bash script provided called `generate_attestation_certs.js`. This should be functionally equivalent to `generate_attestation_certs.sh` except that it doesn't generate unnecessary CSR files, nor does it require some of the input files used by the openssl command line utility. You can use it as an alternative to `generate_attestation_certs.sh` simply by using Node.JS on the command line:
 
@@ -416,7 +418,7 @@ The design, binary formats and the trust chain are described in detail in [MTC_I
 ### Requirements
 
  - Node.JS 24 or later (ML-DSA support in `node:crypto`)
- - OpenSSL 3.5 or later, only if you use `certs/generate_attestation_certs.sh` (the Node.JS generator does not need the `openssl` command)
+ - OpenSSL 3.5 or later, only if you use `certs/generate_attestation_certs.sh` (the Node.JS generator does not need the `openssl` command). The bash script also calls Node.JS 24 or later for the MTC artifacts and skips them with a warning if it is not available.
 
 ### Generated artifacts
 
