@@ -118,6 +118,17 @@ added 5 packages, and audited 6 packages in 468ms
 found 0 vulnerabilities
 ```
 
+This project no longer depends on `jsrsasign`. Encoding, certificate parsing and key handling are provided by these modules:
+
+ - [myencodingutil.js](myencodingutil.js): base64, base64url, hex, UTF-8 and PEM conversions.
+ - [mycertutil.js](mycertutil.js): X.509 / BER parsing and certificate accessors (WebCrypto only, no Node-specific code).
+ - [mykeyutil.js](mykeyutil.js): key generation, import/export, signing and verification (WebCrypto).
+ - [mymtcutil.js](mymtcutil.js): Merkle Tree Certificate helpers (Node only).
+
+`myencodingutil.js`, `mycertutil.js` and `mykeyutil.js` are shared with the fido2viewer project and must stay byte-for-byte identical in both. `mymtcutil.js` is specific to each project.
+
+To run all of the tests: `npm test`.
+
 ## Running the first example
 
 Provided you have followed the configuration instructions above, you should now be ready to run the first example program, which creates a FIDO2 registration against your account, and then immediately also performs an assertion flow.
@@ -400,7 +411,7 @@ You can then run the example which is actually just a repeat of the last step of
 
 The client can produce, and `fidoutils.js` can verify, the Merkle Tree Certificate attestation statement format defined in WebAuthn Level 4 (section 8.10), including the `mtcDebug` diagnostic extension (section 10.2.1). With this format the registration response carries only a tiny reference to the authenticator's batch attestation key (`attStmt.mtcCert = { caId, serial }`) plus a signature (`attStmt.sig`). The heavy post-quantum material (the ML-DSA-87 root CA certificate and the signed Merkle tree checkpoints) is distributed out-of-band in the FIDO metadata (MDS3) statement.
 
-The design, binary formats and the trust chain are described in detail in [MTC_IMPLEMENTATION_PLAN.md](MTC_IMPLEMENTATION_PLAN.md), which also records what was implemented in each task. The MTC code does not use `jsrsasign`; it relies on `node:crypto`, `cbor` and native `Buffer`.
+The design, binary formats and the trust chain are described in detail in [MTC_IMPLEMENTATION_PLAN.md](MTC_IMPLEMENTATION_PLAN.md), which also records what was implemented in each task. The MTC primitives live in [mymtcutil.js](mymtcutil.js) (synchronous, `node:crypto`, `merkletreejs`, `Buffer`).
 
 ### Requirements
 

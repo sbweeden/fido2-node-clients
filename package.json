@@ -4,7 +4,7 @@
   "description": "Command line app for acting as a FIDO client",
   "main": "fido2client.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "node test/test_myencodingutil.js && node test/test_rsassa-pss.js && node --test test/test_mycertutil.js test/test_mykeyutil.js test/test_attestation_formats.js test/test_clients.js test/test_jwt_bearer.js test/test_generate_certs.js test/test_mtc_primitives.js test/test_mtc.js",
     "test:mtc-primitives": "node --test test/test_mtc_primitives.js",
     "test:mtc": "node --test test/test_mtc.js"
   },
@@ -22,7 +22,7 @@
     "cbor": "^9.0.2",
     "crypto-js": "^4.2.0",
     "dotenv": "^16.4.5",
-    "jsrsasign": "^11.1.0",
-    "merkletreejs": "^0.6.0"
+    "merkletreejs": "^0.6.0",
+    "uuid": "^14.0.3"
   }
 }
