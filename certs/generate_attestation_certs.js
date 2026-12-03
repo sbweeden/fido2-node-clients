@@ -11,16 +11,18 @@
 // It additionally generates the Merkle Tree Certificate (MTC) test artifacts (fmt "mtc", WebAuthn Level 4):
 // an ML-DSA-87 root CA, an authenticator batch key, a signed subtree checkpoint over a Merkle tree of log entries,
 // an MDS3 metadata statement containing mtcTrustAnchors, and an "mtc" block for FIDO2_CLIENT_CONFIG.
-// See MTC_IMPLEMENTATION_PLAN.md. The MTC code does NOT use jsrsasign. Pass --mtc-only to generate only the MTC
+// See MTC_IMPLEMENTATION_PLAN.md. Pass --mtc-only to generate only the MTC
 // artifacts and write just the "mtc" JSON config block to stdout (this is what generate_attestation_certs.sh does).
+//
+// Keys come from node:crypto and X.509 certificates are built with the DER helpers below (node:crypto cannot create
+// certificates), so there are no third party crypto dependencies.
 //
 
 const fs = require('fs');
-const jsrsasign = require('jsrsasign'); // https://www.npmjs.com/package/jsrsasign
 const crypto = require('node:crypto');
 const cbor = require('cbor'); // https://www.npmjs.com/package/cbor
-const fidoutils = require('../fidoutils.js');
 const mymtcutil = require('../mymtcutil.js');
+const mycertutil = require('../mycertutil.js');
 const enc = require('../myencodingutil.js');
 
 let ROOTCACERT="rootCA.pem"
@@ -78,35 +80,10 @@ const MTC_ONLY = process.argv.includes("--mtc-only");
 
 
 //
-// Utility functions
+// Minimal ASN.1 DER encoding helpers, sufficient to build X.509v3 certificates.
+// node:crypto cannot create certificates. Uses only node:crypto, Buffer and the helpers in mymtcutil.js and
+// myencodingutil.js. All progress is logged to stderr so that stdout is only ever the JSON config.
 //
-
-function pad(num, size) {
-    num = num.toString();
-    while (num.length < size) num = "0" + num;
-    return num;
-}
-
-// returns asn.1 GeneralizedTime from a Javascript Date
-function dateToASN1GeneralizedTime(d) {
-    return (pad(d.getUTCFullYear(),2) + pad(d.getUTCMonth()+1,2) + pad(d.getUTCDate(),2) + pad(d.getUTCHours(), 2) + pad(d.getUTCMinutes(),2) + pad(d.getUTCSeconds(),2) + 'Z');
-}
-
-function generateRandomSerialNumberHex() {
-    // random bytes, but lets at least make sure its not negative by making sure the left-most bit is 0
-    let randHex = jsrsasign.KJUR.crypto.Util.getRandomHexOfNbytes(16);
-    let randBytes = jsrsasign.b64toBA(jsrsasign.hextob64(randHex));
-    randBytes[0] &= 0x7F;
-    return jsrsasign.BAtohex(randBytes);
-}
-
-//
-// Merkle Tree Certificate (MTC) generation. Uses only node:crypto, Buffer and the helpers in mymtcutil.js and
-// myencodingutil.js (no jsrsasign). All progress is logged to stderr so that stdout is only ever the JSON config.
-//
-
-// Minimal ASN.1 DER encoding helpers, sufficient to build a self-signed X.509v3 root CA certificate.
-// node:crypto cannot create certificates, and the ML-DSA signature algorithm is not supported by jsrsasign.
 function derLength(len) {
     if (len < 0x80) {
         return Buffer.from([len]);
@@ -179,6 +156,151 @@ function pemEncode(label, der) {
     return "-----BEGIN " + label + "-----\n" + der.toString("base64").match(/.{1,64}/g).join("\n") + "\n-----END " + label + "-----\n";
 }
 
+// PEM (or bare base64) certificate -> base64 encoded DER, as used in the metadata and in FIDO2_CLIENT_CONFIG
+function pemToBase64DER(pem) {
+    return enc.bytesToB64(mycertutil.certToDERBytes(pem));
+}
+
+const EC_KEY_OPTIONS = { namedCurve: "prime256v1" };
+const RSA_KEY_OPTIONS = { modulusLength: 2048 };
+const CERT_DAYS = 9999; // same as -days 9999 for openssl
+
+// X.509v3 extension: extnID, critical flag (omitted when false) and the DER encoded extension value
+function derExtension(oid, critical, valueDER) {
+    return derSequence(derOID(oid), ...(critical ? [derBoolean(true)] : []), derOctetString(valueDER));
+}
+
+// the DER bytes of the subjectPublicKey BIT STRING of a SubjectPublicKeyInfo (RFC 5280 4.2.1.2 hashes these)
+function spkiPublicKeyBits(publicKey) {
+    const spki = publicKey.export({ type: "spki", format: "der" });
+    const readTLV = (buf, pos) => {
+        let len = buf[pos + 1];
+        let hdr = 2;
+        if (len & 0x80) {
+            const n = len & 0x7f;
+            len = 0;
+            for (let i = 0; i < n; i++) { len = len * 256 + buf[pos + 2 + i]; }
+            hdr = 2 + n;
+        }
+        return { tag: buf[pos], start: pos + hdr, end: pos + hdr + len };
+    };
+    const outer = readTLV(spki, 0);
+    const algId = readTLV(spki, outer.start);
+    const bits = readTLV(spki, algId.end);
+    if (bits.tag !== 0x03) { throw new Error("Bad SubjectPublicKeyInfo"); }
+    return spki.subarray(bits.start + 1, bits.end); // skip the unused bits byte
+}
+
+function keyIdentifier(publicKey) {
+    // RFC 5280 4.2.1.2 method 1: SHA-1 of the subjectPublicKey bit string value
+    return crypto.createHash("sha1").update(spkiPublicKeyBits(publicKey)).digest();
+}
+
+function extSubjectKeyIdentifier(publicKey) {
+    return derExtension("2.5.29.14", false, derOctetString(keyIdentifier(publicKey)));
+}
+
+function extAuthorityKeyIdentifier(issuerPublicKey) {
+    return derExtension("2.5.29.35", false, derSequence(tlv(0x80, keyIdentifier(issuerPublicKey))));
+}
+
+// critical basicConstraints, with an optional pathLenConstraint
+function extBasicConstraints(isCA, pathLen) {
+    return derExtension("2.5.29.19", true, derSequence(
+        ...(isCA ? [derBoolean(true)] : []),
+        ...(pathLen !== undefined ? [derInteger(Buffer.from([pathLen]))] : [])));
+}
+
+// critical keyUsage; keyUsageByte holds the first 8 named bits (digitalSignature = 0x80 ... keyCertSign = 0x04, cRLSign = 0x02)
+function extKeyUsageBits(keyUsageByte, unusedBits) {
+    return derExtension("2.5.29.15", true, derBitString(Buffer.from([keyUsageByte]), unusedBits));
+}
+
+// the FIDO AAGUID extension: an OCTET STRING containing the 16 byte AAGUID
+function extFidoAAGUID(aaguid) {
+    return derExtension("1.3.6.1.4.1.45724.1.1.4", false, derOctetString(Buffer.from(aaguid.replaceAll("-", ""), "hex")));
+}
+
+// critical subjectAltName with a directoryName that holds the TPM model, manufacturer and version attributes
+// (a single multi-valued RDN, same encoding as the DER used in generate_attestation_certs.sh):
+//   DirName:/2.23.133.2.3=id:1+2.23.133.2.2=IBMTPM+2.23.133.2.1=id:<manufacturer>
+function extTPMSubjectAltName(tpmModel, tpmManufacturerId) {
+    const attr = (oid, value) => derSequence(derOID(oid), tlv(0x0c, Buffer.from(value, "utf8")));
+    const rdn = derSet(
+        attr("2.23.133.2.3", "id:1"),
+        attr("2.23.133.2.2", tpmModel),
+        attr("2.23.133.2.1", "id:" + tpmManufacturerId));
+    return derExtension("2.5.29.17", true, derSequence(tlv(0xa4, derSequence(rdn))));
+}
+
+/**
+ * Creates an X.509v3 certificate and returns the PEM. The signature algorithm follows the signing key type:
+ * ecdsa-with-SHA256 for EC keys and sha256WithRSAEncryption for RSA keys.
+ * @param options.subjectDN / issuerDN openssl style DN strings ("" is an empty DN)
+ * @param options.publicKey subject public key (KeyObject)
+ * @param options.signingKey issuer private key (KeyObject)
+ * @param options.extensions array of DER encoded extensions
+ */
+function createCertificate(options) {
+    const keyType = options.signingKey.asymmetricKeyType;
+    let sigAlg;
+    if (keyType === "ec") {
+        sigAlg = derSequence(derOID("1.2.840.10045.4.3.2")); // ecdsa-with-SHA256, parameters absent
+    } else if (keyType === "rsa") {
+        sigAlg = derSequence(derOID("1.2.840.113549.1.1.11"), tlv(0x05)); // sha256WithRSAEncryption, NULL parameters
+    } else {
+        throw new Error("Unsupported signing key type: " + keyType);
+    }
+
+    // random positive serial number
+    const serial = crypto.randomBytes(16);
+    serial[0] &= 0x7f;
+
+    const notBefore = new Date();
+    const notAfter = new Date();
+    notAfter.setUTCDate(notAfter.getUTCDate() + CERT_DAYS);
+
+    const tbsCertificate = derSequence(
+        tlv(0xa0, derInteger(Buffer.from([2]))), // version v3
+        derInteger(serial),
+        sigAlg,
+        derName(options.issuerDN),
+        derSequence(derTime(notBefore), derTime(notAfter)),
+        derName(options.subjectDN),
+        options.publicKey.export({ type: "spki", format: "der" }),
+        tlv(0xa3, derSequence(...options.extensions))
+    );
+    const signature = crypto.sign("sha256", tbsCertificate, options.signingKey); // ECDSA signatures are DER encoded
+    return pemEncode("CERTIFICATE", derSequence(tbsCertificate, sigAlg, derBitString(signature)));
+}
+
+// returns the PEM of the certificate in the file, creating (and saving) it with buildPEM() if the file does not exist
+function readOrCreateCertificate(file, buildPEM) {
+    if (!fs.existsSync(file)) {
+        console.error("Creating certificate: " + file);
+        fs.writeFileSync(file, buildPEM());
+    }
+    return fs.readFileSync(file).toString();
+}
+
+// returns the SPKI PEM of the public key in the file, creating (and saving) it from publicKey if the file does not exist
+function readOrCreatePublicKeyPEM(file, publicKey) {
+    if (!fs.existsSync(file)) {
+        fs.writeFileSync(file, publicKey.export({ type: "spki", format: "pem" }));
+    }
+    return fs.readFileSync(file).toString();
+}
+
+// lower-case hex of the raw private scalar and the uncompressed public point (04||x||y) of a P-256 private key,
+// which is the format of privateKeyHex / publicKeyHex in FIDO2_CLIENT_CONFIG
+function ecKeyToHex(privateKey) {
+    const jwk = privateKey.export({ format: "jwk" });
+    return {
+        privateKeyHex: enc.bytesToHex(enc.b64uToBytes(jwk.d)),
+        publicKeyHex: "04" + enc.bytesToHex(enc.b64uToBytes(jwk.x)) + enc.bytesToHex(enc.b64uToBytes(jwk.y))
+    };
+}
+
 // Creates a self-signed ML-DSA X.509v3 root CA certificate (BasicConstraints CA:TRUE) and returns its DER bytes
 function createSelfSignedMLDSARootCert(privateKey, publicKey, dn, oid, days) {
     const spki = publicKey.export({ type: "spki", format: "der" });
@@ -219,10 +341,10 @@ function createSelfSignedMLDSARootCert(privateKey, publicKey, dn, oid, days) {
 }
 
 // returns a KeyObject private key from a PKCS8 PEM file, generating (and saving) it if the file does not exist
-function readOrCreateKey(file, keyType) {
+function readOrCreateKey(file, keyType, keyOptions) {
     if (!fs.existsSync(file)) {
         console.error("Creating key: " + file);
-        const kp = crypto.generateKeyPairSync(keyType);
+        const kp = crypto.generateKeyPairSync(keyType, keyOptions);
         fs.writeFileSync(file, kp.privateKey.export({ type: "pkcs8", format: "pem" }));
     }
     return crypto.createPrivateKey(fs.readFileSync(file));
@@ -418,299 +540,117 @@ if (!fs.existsSync(SELF_ATTESTATION_AAGUID)) {
 //
 // Generate (or read from existing files) a Root CA keypair and certificate
 //
-let rootCAPublicKeyPEM = null;
-let rootCAPrivateKeyPEM = null;
-if (!fs.existsSync(ROOTCAKEY)) {
-    console.log("Creating Root CA key: " + ROOTCAKEY);
-    let kp = jsrsasign.KEYUTIL.generateKeypair("EC", "secp256r1");
-    rootCAPublicKeyPEM  = jsrsasign.KEYUTIL.getPEM(kp.pubKeyObj, "PKCS8PUB");
-    rootCAPrivateKeyPEM  = jsrsasign.KEYUTIL.getPEM(kp.prvKeyObj, "PKCS8PRV");
-    fs.writeFileSync(ROOTCAKEY, rootCAPrivateKeyPEM);
-} else {
-    // read in existing root CA private key PEM from file and extract public key and convert to PEM
-    rootCAPrivateKeyPEM = fs.readFileSync(ROOTCAKEY).toString();
-    let prvKey = jsrsasign.KEYUTIL.getKey(rootCAPrivateKeyPEM);
-    rootCAPublicKeyPEM = fidoutils.certToPEM(jsrsasign.b64toBA(jsrsasign.hextob64(prvKey.pubKeyHex)));
-}
-//console.log('rootCAPublicKeyPEM: ' + rootCAPublicKeyPEM);
-//console.log('rootCAPrivateKeyPEM: ' + rootCAPrivateKeyPEM);
+let rootCAPrivateKey = readOrCreateKey(ROOTCAKEY, "ec", EC_KEY_OPTIONS);
+let rootCAPublicKey = crypto.createPublicKey(rootCAPrivateKey);
 
-let rootCAPEM = null;
-if (!fs.existsSync(ROOTCACERT)) {
-    console.log("Creating Root CA certificate: " + ROOTCACERT);
-
-    let notBeforeDate = new Date();
-    let notAfterDate = new Date();
-    // same as -days 9999 for openssl
-    notAfterDate.setDate(notAfterDate.getDate() + 9999);
-
-    let cert = new jsrsasign.asn1.x509.Certificate({
-        version: 3,
-        serial: {hex: generateRandomSerialNumberHex()},
-        subject: {str: ROOTCADN},
-        issuer: {str: ROOTCADN},
-        notbefore: { type: 'gen', str: dateToASN1GeneralizedTime(notBeforeDate) },
-        notafter: { type: 'gen', str: dateToASN1GeneralizedTime(notAfterDate) },
-        sbjpubkey: rootCAPublicKeyPEM,
-        ext: [
-            {extname: "basicConstraints", cA: true, critical: true},
-            {extname: "subjectKeyIdentifier", kid: rootCAPublicKeyPEM},
-            {extname: "authorityKeyIdentifier", kid: rootCAPublicKeyPEM}
-        ],
-        sigalg: "SHA256withECDSA",
-        cakey: rootCAPrivateKeyPEM
-    });
-
-    rootCAPEM = cert.getPEM();
-    fs.writeFileSync(ROOTCACERT, rootCAPEM);
-} else {
-    rootCAPEM = fs.readFileSync(ROOTCACERT).toString();
-}
+let rootCAPEM = readOrCreateCertificate(ROOTCACERT, () => createCertificate({
+    subjectDN: ROOTCADN,
+    issuerDN: ROOTCADN,
+    publicKey: rootCAPublicKey,
+    signingKey: rootCAPrivateKey,
+    extensions: [
+        extBasicConstraints(true),
+        extSubjectKeyIdentifier(rootCAPublicKey),
+        extAuthorityKeyIdentifier(rootCAPublicKey)
+    ]
+}));
 //console.log('rootCAPEM: ' + rootCAPEM);
 
 
 //
 // Generate (or read from existing files) a U2F attestation key and certificate, signed by the rootCA
 //
-let u2fPublicKeyPEM = null;
-let u2fPrivateKeyPEM = null;
-if (!fs.existsSync(U2F_ATTESTATION_KEY)) {
-    console.log("Creating U2F key: " + U2F_ATTESTATION_KEY);
-    let kp = jsrsasign.KEYUTIL.generateKeypair("EC", "secp256r1");
-    u2fPublicKeyPEM  = jsrsasign.KEYUTIL.getPEM(kp.pubKeyObj, "PKCS8PUB");
-    u2fPrivateKeyPEM  = jsrsasign.KEYUTIL.getPEM(kp.prvKeyObj, "PKCS8PRV");
-    fs.writeFileSync(U2F_ATTESTATION_KEY, u2fPrivateKeyPEM);
-} else {
-    // read in existing U2F private key PEM from file and extract public key and convert to PEM
-    u2fPrivateKeyPEM = fs.readFileSync(U2F_ATTESTATION_KEY).toString();
-    let prvKey = jsrsasign.KEYUTIL.getKey(u2fPrivateKeyPEM);
-    u2fPublicKeyPEM = fidoutils.certToPEM(jsrsasign.b64toBA(jsrsasign.hextob64(prvKey.pubKeyHex)));
-}
-//console.log('u2fPublicKeyPEM: ' + u2fPublicKeyPEM);
-//console.log('u2fPrivateKeyPEM: ' + u2fPrivateKeyPEM);
+let u2fPrivateKey = readOrCreateKey(U2F_ATTESTATION_KEY, "ec", EC_KEY_OPTIONS);
+let u2fPublicKey = crypto.createPublicKey(u2fPrivateKey);
 
-let u2fAttestationCertificatePEM = null;
-if (!fs.existsSync(U2F_ATTESTATION_CERT)) {
-    console.log("Creating U2F certificate: " + U2F_ATTESTATION_CERT);
-
-    let notBeforeDate = new Date();
-    let notAfterDate = new Date();
-    // same as -days 9999 for openssl
-    notAfterDate.setDate(notAfterDate.getDate() + 9999);
-
-    let cert = new jsrsasign.asn1.x509.Certificate({
-        version: 3,
-        serial: {hex: generateRandomSerialNumberHex()},
-        subject: {str: U2F_ATTESTATION_DN},
-        issuer: {str: ROOTCADN},
-        notbefore: { type: 'gen', str: dateToASN1GeneralizedTime(notBeforeDate) },
-        notafter: { type: 'gen', str: dateToASN1GeneralizedTime(notAfterDate) },
-        sbjpubkey: u2fPublicKeyPEM,
-        ext: [
-            {extname: "subjectKeyIdentifier", kid: u2fPublicKeyPEM},
-            {extname: "authorityKeyIdentifier", kid: rootCAPublicKeyPEM}
-        ],
-        sigalg: "SHA256withECDSA",
-        cakey: rootCAPrivateKeyPEM
-    });
-
-    u2fAttestationCertificatePEM = cert.getPEM();
-    fs.writeFileSync(U2F_ATTESTATION_CERT, u2fAttestationCertificatePEM);
-} else {
-    u2fAttestationCertificatePEM = fs.readFileSync(U2F_ATTESTATION_CERT).toString();
-}
+let u2fAttestationCertificatePEM = readOrCreateCertificate(U2F_ATTESTATION_CERT, () => createCertificate({
+    subjectDN: U2F_ATTESTATION_DN,
+    issuerDN: ROOTCADN,
+    publicKey: u2fPublicKey,
+    signingKey: rootCAPrivateKey,
+    extensions: [
+        extSubjectKeyIdentifier(u2fPublicKey),
+        extAuthorityKeyIdentifier(rootCAPublicKey)
+    ]
+}));
 //console.log('u2fAttestationCertificatePEM: ' + u2fAttestationCertificatePEM);
 
 
 //
 // Generate (or read from existing files) a packed attestation key and certificate, signed by the rootCA
 //
-let packedPublicKeyPEM = null;
-let packedPrivateKeyPEM = null;
-if (!fs.existsSync(PACKED_ATTESTATION_KEY)) {
-    console.log("Creating packed key: " + PACKED_ATTESTATION_KEY);
-    let kp = jsrsasign.KEYUTIL.generateKeypair("EC", "secp256r1");
-    packedPublicKeyPEM  = jsrsasign.KEYUTIL.getPEM(kp.pubKeyObj, "PKCS8PUB");
-    packedPrivateKeyPEM  = jsrsasign.KEYUTIL.getPEM(kp.prvKeyObj, "PKCS8PRV");
-    fs.writeFileSync(PACKED_ATTESTATION_KEY, packedPrivateKeyPEM);
-} else {
-    // read in existing packed private key PEM from file and extract public key and convert to PEM
-    packedPrivateKeyPEM = fs.readFileSync(PACKED_ATTESTATION_KEY).toString();
-    let prvKey = jsrsasign.KEYUTIL.getKey(packedPrivateKeyPEM);
-    packedPublicKeyPEM = fidoutils.certToPEM(jsrsasign.b64toBA(jsrsasign.hextob64(prvKey.pubKeyHex)));
-}
-//console.log('packedPublicKeyPEM: ' + packedPublicKeyPEM);
-//console.log('packedPrivateKeyPEM: ' + packedPrivateKeyPEM);
+let packedPrivateKey = readOrCreateKey(PACKED_ATTESTATION_KEY, "ec", EC_KEY_OPTIONS);
+let packedPublicKey = crypto.createPublicKey(packedPrivateKey);
 
-
-let packedAttestationCertificatePEM = null;
-if (!fs.existsSync(PACKED_ATTESTATION_CERT)) {
-    console.log("Creating packed certificate: " + PACKED_ATTESTATION_CERT);
-
-    let notBeforeDate = new Date();
-    let notAfterDate = new Date();
-    // same as -days 9999 for openssl
-    notAfterDate.setDate(notAfterDate.getDate() + 9999);
-
-    let cert = new jsrsasign.asn1.x509.Certificate({
-        version: 3,
-        serial: {hex: generateRandomSerialNumberHex()},
-        subject: {str: PACKED_ATTESTATION_DN},
-        issuer: {str: ROOTCADN},
-        notbefore: { type: 'gen', str: dateToASN1GeneralizedTime(notBeforeDate) },
-        notafter: { type: 'gen', str: dateToASN1GeneralizedTime(notAfterDate) },
-        sbjpubkey: packedPublicKeyPEM,
-        ext: [
-            {extname: "subjectKeyIdentifier", kid: packedPublicKeyPEM},
-            {extname: "authorityKeyIdentifier", kid: rootCAPublicKeyPEM},
-            {extname: "basicConstraints", cA: false, critical: true},
-            {extname:"1.3.6.1.4.1.45724.1.1.4",extn:("0410"+packedAttestationAAGUID.replaceAll('-','').toUpperCase())}
-        ],
-        sigalg: "SHA256withECDSA",
-        cakey: rootCAPrivateKeyPEM
-    });
-
-    packedAttestationCertificatePEM = cert.getPEM();
-    fs.writeFileSync(PACKED_ATTESTATION_CERT, packedAttestationCertificatePEM);
-} else {
-    packedAttestationCertificatePEM = fs.readFileSync(PACKED_ATTESTATION_CERT).toString();
-}
+let packedAttestationCertificatePEM = readOrCreateCertificate(PACKED_ATTESTATION_CERT, () => createCertificate({
+    subjectDN: PACKED_ATTESTATION_DN,
+    issuerDN: ROOTCADN,
+    publicKey: packedPublicKey,
+    signingKey: rootCAPrivateKey,
+    extensions: [
+        extSubjectKeyIdentifier(packedPublicKey),
+        extAuthorityKeyIdentifier(rootCAPublicKey),
+        extBasicConstraints(false),
+        extFidoAAGUID(packedAttestationAAGUID)
+    ]
+}));
 //console.log('packedAttestationCertificatePEM: ' + packedAttestationCertificatePEM);
-
-
-
 
 
 //
 // Generate (or read from existing files) a TPM intermediate key and certificate, signed by the rootCA
 //
-let tpmInterPublicKeyPEM = null;
-let tpmInterPrivateKeyPEM = null;
-if (!fs.existsSync(TPM_INTER_KEY)) {
-    console.log("Creating TPM Intermediate key: " + TPM_INTER_KEY);
-    let kp = jsrsasign.KEYUTIL.generateKeypair("RSA", "2048");
-    tpmInterPublicKeyPEM  = jsrsasign.KEYUTIL.getPEM(kp.pubKeyObj, "PKCS8PUB");
-    tpmInterPrivateKeyPEM  = jsrsasign.KEYUTIL.getPEM(kp.prvKeyObj, "PKCS8PRV");
-    fs.writeFileSync(TPM_INTER_KEY, tpmInterPrivateKeyPEM);
-    fs.writeFileSync(TPM_INTER_PUB, tpmInterPublicKeyPEM);
-} else {
-    // read in existing TPM intermediate private key PEM from file and extract public key and convert to PEM
-    tpmInterPrivateKeyPEM = fs.readFileSync(TPM_INTER_KEY).toString();
-    tpmInterPublicKeyPEM = fs.readFileSync(TPM_INTER_PUB).toString();
-}
-//console.log('tpmInterPublicKeyPEM: ' + tpmInterPublicKeyPEM);
-//console.log('tpmInterPrivateKeyPEM: ' + tpmInterPrivateKeyPEM);
+let tpmInterPrivateKey = readOrCreateKey(TPM_INTER_KEY, "rsa", RSA_KEY_OPTIONS);
+let tpmInterPublicKey = crypto.createPublicKey(tpmInterPrivateKey);
+readOrCreatePublicKeyPEM(TPM_INTER_PUB, tpmInterPublicKey);
 
-let tpmInterCertificatePEM = null;
-if (!fs.existsSync(TPM_INTER_CERT)) {
-    console.log("Creating TPM Intermediate certificate: " + TPM_INTER_CERT);
-
-    let notBeforeDate = new Date();
-    let notAfterDate = new Date();
-    // same as -days 9999 for openssl
-    notAfterDate.setDate(notAfterDate.getDate() + 9999);
-
-    let cert = new jsrsasign.asn1.x509.Certificate({
-        version: 3,
-        serial: {hex: generateRandomSerialNumberHex()},
-        subject: {str: TPM_INTER_DN},
-        issuer: {str: ROOTCADN},
-        notbefore: { type: 'gen', str: dateToASN1GeneralizedTime(notBeforeDate) },
-        notafter: { type: 'gen', str: dateToASN1GeneralizedTime(notAfterDate) },
-        sbjpubkey: tpmInterPublicKeyPEM,
-        ext: [
-            { extname: "keyUsage", critical: true, names: ["digitalSignature", "keyCertSign", "cRLSign"] },
-            // this is extendedKeyUsage 1.3.6.1.4.1.311.21.36, 2.23.133.8.3
-            { extname: "extKeyUsage", extn: "301206092B060104018237152406056781050803" },
-            {extname: "subjectKeyIdentifier", kid: tpmInterPublicKeyPEM},
-            {extname: "authorityKeyIdentifier", kid: rootCAPublicKeyPEM},
-            {extname: "basicConstraints", cA: true, critical: true, pathLen: 0},
-        ],
-        sigalg: "SHA256withECDSA",
-        cakey: rootCAPrivateKeyPEM
-    });
-
-    tpmInterCertificatePEM = cert.getPEM();
-    fs.writeFileSync(TPM_INTER_CERT, tpmInterCertificatePEM);
-} else {
-    tpmInterCertificatePEM = fs.readFileSync(TPM_INTER_CERT).toString();
-}
+let tpmInterCertificatePEM = readOrCreateCertificate(TPM_INTER_CERT, () => createCertificate({
+    subjectDN: TPM_INTER_DN,
+    issuerDN: ROOTCADN,
+    publicKey: tpmInterPublicKey,
+    signingKey: rootCAPrivateKey,
+    extensions: [
+        extKeyUsageBits(0x86, 1), // digitalSignature, keyCertSign, cRLSign
+        // this is extendedKeyUsage 1.3.6.1.4.1.311.21.36, 2.23.133.8.3
+        derExtension("2.5.29.37", false, Buffer.from("301206092B060104018237152406056781050803", "hex")),
+        extSubjectKeyIdentifier(tpmInterPublicKey),
+        extAuthorityKeyIdentifier(rootCAPublicKey),
+        extBasicConstraints(true, 0)
+    ]
+}));
 //console.log('tpmInterCertificatePEM: ' + tpmInterCertificatePEM);
 
 //
 // Generate (or read from existing files) a TPM attestation key and certificate, signed by the TPM Intermediate key
 //
-let tpmPublicKeyPEM = null;
-let tpmPrivateKeyPEM = null;
-if (!fs.existsSync(TPM_ATTESTATION_KEY)) {
-    console.log("Creating TPM key: " + TPM_ATTESTATION_KEY);
-    let kp = jsrsasign.KEYUTIL.generateKeypair("RSA", "2048");
-    tpmPublicKeyPEM  = jsrsasign.KEYUTIL.getPEM(kp.pubKeyObj, "PKCS8PUB");
-    tpmPrivateKeyPEM  = jsrsasign.KEYUTIL.getPEM(kp.prvKeyObj, "PKCS8PRV");
-    fs.writeFileSync(TPM_ATTESTATION_KEY, tpmPrivateKeyPEM);
-    fs.writeFileSync(TPM_ATTESTATION_PUB, tpmPublicKeyPEM);
-} else {
-    // read in existing TPM private key PEM from file and extract public key and convert to PEM
-    tpmPrivateKeyPEM = fs.readFileSync(TPM_ATTESTATION_KEY).toString();
-    tpmPublicKeyPEM = fs.readFileSync(TPM_ATTESTATION_PUB).toString();
-}
-//console.log('tpmPublicKeyPEM: ' + tpmPublicKeyPEM);
-//console.log('tpmPrivateKeyPEM: ' + tpmPrivateKeyPEM);
+let tpmPrivateKey = readOrCreateKey(TPM_ATTESTATION_KEY, "rsa", RSA_KEY_OPTIONS);
+let tpmPublicKey = crypto.createPublicKey(tpmPrivateKey);
+let tpmPrivateKeyPEM = fs.readFileSync(TPM_ATTESTATION_KEY).toString();
+let tpmPublicKeyPEM = readOrCreatePublicKeyPEM(TPM_ATTESTATION_PUB, tpmPublicKey);
 
-let tpmAttestationCertificatePEM = null;
-if (!fs.existsSync(TPM_ATTESTATION_CERT)) {
-    console.log("Creating TPM certificate: " + TPM_ATTESTATION_CERT);
+//
+// See table 2 in section 4.1 of the document at https://trustedcomputinggroup.org/resource/vendor-id-registry/
+// uppercase is required when encoding in a SAN dirName
+//
+// FIDO's test value (not in the table yet)
+let TPM_MANUFACTURER_ID = "FFFFF1D0".toUpperCase();
 
-    let notBeforeDate = new Date();
-    let notAfterDate = new Date();
-    // same as -days 9999 for openssl
-    notAfterDate.setDate(notAfterDate.getDate() + 9999);
-
-    //
-    // See table 2 in section 4.1 of the document at https://trustedcomputinggroup.org/resource/vendor-id-registry/
-    // uppercase is required when encoding in a SAN dirName
-    //
-    // FIDO's test value (not in the table yet)
-    let TPM_MANUFACTURER_ID = "FFFFF1D0".toUpperCase();
-
-    let certificateParameters = {
-        version: 3,
-        serial: {hex: generateRandomSerialNumberHex()},
-        issuer: {str: TPM_INTER_DN},
-        notbefore: { type: 'gen', str: dateToASN1GeneralizedTime(notBeforeDate) },
-        notafter: { type: 'gen', str: dateToASN1GeneralizedTime(notAfterDate) },
-        sbjpubkey: tpmPublicKeyPEM,
-        ext: [
-            { extname: "keyUsage", critical: true, names: ["digitalSignature"] },
-            { extname: "extKeyUsage", extn: "300706056781050803" },
-            {extname: "subjectAltName", 
-                critical: true, 
-                array: [
-                    {dn: "/2.23.133.2.3=id:1+2.23.133.2.2=IBMTPM+2.23.133.2.1=id:"+TPM_MANUFACTURER_ID}
-                ]
-            },
-            {extname: "subjectKeyIdentifier", kid: tpmPublicKeyPEM},
-            {extname: "authorityKeyIdentifier", kid: tpmInterPublicKeyPEM},
-            {extname: "basicConstraints", cA: false, critical: true},
-            {extname:"1.3.6.1.4.1.45724.1.1.4",extn:("0410"+tpmAttestationAAGUID.replaceAll('-','').toUpperCase())}
-        ],
-        sigalg: "SHA256withRSA",
-        cakey: tpmInterPrivateKeyPEM
-    };
-    // subject DN can be absent for the TPM attestation certificate
-    if (TPM_ATTESTATION_DN.length > 0) {
-        certificateParameters.subject = {
-            str: TPM_ATTESTATION_DN
-        };
-    }
-
-    let cert = new jsrsasign.asn1.x509.Certificate(certificateParameters);
-
-    tpmAttestationCertificatePEM = cert.getPEM();
-    fs.writeFileSync(TPM_ATTESTATION_CERT, tpmAttestationCertificatePEM);
-} else {
-    tpmAttestationCertificatePEM = fs.readFileSync(TPM_ATTESTATION_CERT).toString();
-}
+let tpmAttestationCertificatePEM = readOrCreateCertificate(TPM_ATTESTATION_CERT, () => createCertificate({
+    // subject DN can be absent (empty) for the TPM attestation certificate
+    subjectDN: TPM_ATTESTATION_DN,
+    issuerDN: TPM_INTER_DN,
+    publicKey: tpmPublicKey,
+    signingKey: tpmInterPrivateKey,
+    extensions: [
+        extKeyUsageBits(0x80, 7), // digitalSignature
+        derExtension("2.5.29.37", false, Buffer.from("300706056781050803", "hex")), // extendedKeyUsage 2.23.133.8.3
+        extTPMSubjectAltName("IBMTPM", TPM_MANUFACTURER_ID),
+        extSubjectKeyIdentifier(tpmPublicKey),
+        extAuthorityKeyIdentifier(tpmInterPublicKey),
+        extBasicConstraints(false),
+        extFidoAAGUID(tpmAttestationAAGUID)
+    ]
+}));
 //console.log('tpmAttestationCertificatePEM: ' + tpmAttestationCertificatePEM);
 
 
@@ -718,23 +658,14 @@ if (!fs.existsSync(TPM_ATTESTATION_CERT)) {
 // Generate the FIDO MDS3 metadata documents
 //
 let iconText = fs.readFileSync(ICONFILE).toString();
-let rootCAX509 = new jsrsasign.X509();
-rootCAX509.readCertPEM(rootCAPEM);
-let rootCAText = jsrsasign.hextob64(rootCAX509.hex);
-let u2fX509 = new jsrsasign.X509();
-u2fX509.readCertPEM(u2fAttestationCertificatePEM);
-let packedX509 = new jsrsasign.X509();
-packedX509.readCertPEM(packedAttestationCertificatePEM);
-let tpmInterX509 = new jsrsasign.X509();
-tpmInterX509.readCertPEM(tpmInterCertificatePEM);
-let tpmX509 = new jsrsasign.X509();
-tpmX509.readCertPEM(tpmAttestationCertificatePEM);
+// the attestation root certificates and the certificates in FIDO2_CLIENT_CONFIG are base64 encoded DER
+let rootCAText = pemToBase64DER(rootCAPEM);
 
 let u2fMetadataJSON = null;
 if (!fs.existsSync(U2F_METADATA)) {
     u2fMetadataJSON = {
         description: "FIDOTEST-U2F",
-        attestationCertificateKeyIdentifiers: [ u2fX509.getExtSubjectKeyIdentifier().kid.hex ],
+        attestationCertificateKeyIdentifiers: [ mycertutil.getSubjectKeyIdentifier(u2fAttestationCertificatePEM).kid.hex ],
         protocolFamily: "u2f",
         schema: 3,
         attestationTypes: [ "basic_full" ],
@@ -779,10 +710,10 @@ if (!fs.existsSync(TPM_METADATA)) {
     };
     fs.writeFileSync(TPM_METADATA, JSON.stringify(tpmMetadataJSON));
 } else {
-    packedMetadataJSON = JSON.parse(fs.readFileSync(TPM_METADATA).toString());
+    tpmMetadataJSON = JSON.parse(fs.readFileSync(TPM_METADATA).toString());
 }
-//console.log("packedMetadataJSON");
-//console.log(JSON.stringify(packedMetadataJSON));
+//console.log("tpmMetadataJSON");
+//console.log(JSON.stringify(tpmMetadataJSON));
 
 let selfMetadataJSON = null;
 if (!fs.existsSync(SELF_METADATA)) {
@@ -802,13 +733,14 @@ if (!fs.existsSync(SELF_METADATA)) {
 //console.log(JSON.stringify(selfMetadataJSON));
 
 
+
 //
 // Generate an encryption passphrase
 //
 let encryptionPassphrase = null;
 if (!fs.existsSync(ENCRYPTION_PASSPHRASE_FILE)) {
     console.log("Generating encryption passphrase file: " + ENCRYPTION_PASSPHRASE_FILE);
-    encryptionPassphrase = jsrsasign.KJUR.crypto.Util.getRandomHexOfNbytes(20);
+    encryptionPassphrase = crypto.randomBytes(20).toString("hex");
     fs.writeFileSync(ENCRYPTION_PASSPHRASE_FILE, encryptionPassphrase);
 } else {
     encryptionPassphrase = fs.readFileSync(ENCRYPTION_PASSPHRASE_FILE).toString().replaceAll('\n','').toLowerCase();
@@ -818,25 +750,27 @@ if (!fs.existsSync(ENCRYPTION_PASSPHRASE_FILE)) {
 //
 // Generate the FIDO2_CLIENT_CONFIG variable that should be used in the .env
 //
+let u2fKeyHex = ecKeyToHex(u2fPrivateKey);
+let packedKeyHex = ecKeyToHex(packedPrivateKey);
 let fido2ClientConfigJSON = {
     "encryptionPassphrase": encryptionPassphrase,
     "fido-u2f": {
-        "privateKeyHex": jsrsasign.KEYUTIL.getKey(u2fPrivateKeyPEM).prvKeyHex,
-        "publicKeyHex": jsrsasign.KEYUTIL.getKey(u2fPrivateKeyPEM).pubKeyHex,
-        "cert": jsrsasign.hextob64(u2fX509.hex)
+        "privateKeyHex": u2fKeyHex.privateKeyHex,
+        "publicKeyHex": u2fKeyHex.publicKeyHex,
+        "cert": pemToBase64DER(u2fAttestationCertificatePEM)
     },
     "packed": {
         "aaguid": packedAttestationAAGUID,
-        "privateKeyHex": jsrsasign.KEYUTIL.getKey(packedPrivateKeyPEM).prvKeyHex,
-        "publicKeyHex": jsrsasign.KEYUTIL.getKey(packedPrivateKeyPEM).pubKeyHex,
-        "cert": jsrsasign.hextob64(packedX509.hex)
+        "privateKeyHex": packedKeyHex.privateKeyHex,
+        "publicKeyHex": packedKeyHex.publicKeyHex,
+        "cert": pemToBase64DER(packedAttestationCertificatePEM)
     },
     "tpm": {
         "aaguid": tpmAttestationAAGUID,
         "privateKeyPEM": tpmPrivateKeyPEM,
         "publicKeyPEM": tpmPublicKeyPEM,
-        "cert": jsrsasign.hextob64(tpmX509.hex),
-        "tpmIntercert": jsrsasign.hextob64(tpmInterX509.hex)
+        "cert": pemToBase64DER(tpmAttestationCertificatePEM),
+        "tpmIntercert": pemToBase64DER(tpmInterCertificatePEM)
     },
     "packed-self": {
         "aaguid": selfAttestationAAGUID
