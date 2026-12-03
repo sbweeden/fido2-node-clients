@@ -336,6 +336,69 @@
         return true;
     }
 
+    // ---------------------------------------------------------------- hashing and random bytes
+
+    /**
+     * Returns the WebCrypto object (browsers, Node 19+). Looked up lazily, so that this file still loads in an
+     * environment without it; only a call to digest() / randomBytes() throws.
+     */
+    function getCrypto() {
+        var c = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined;
+        if (!c || typeof c.getRandomValues !== 'function') {
+            throw new Error('WebCrypto (crypto) is not available in this environment');
+        }
+        return c;
+    }
+
+    /**
+     * Hash of `bytes` using WebCrypto. `algorithmName` is a WebCrypto name: "SHA-1", "SHA-256", "SHA-384" or
+     * "SHA-512". Returns a Promise of a plain Array of bytes.
+     */
+    function digest(algorithmName, bytes) {
+        return new Promise(function (resolve) {
+            var c = getCrypto();
+            if (!c.subtle || typeof c.subtle.digest !== 'function') {
+                throw new Error('WebCrypto (crypto.subtle) is not available in this environment');
+            }
+            var u8 = toUint8Array(bytes);
+            resolve(c.subtle.digest(algorithmName, u8.slice()));
+        }).then(function (result) {
+            // new Uint8Array(buffer) also works for an ArrayBuffer from another realm (e.g. a vm sandbox)
+            return toArray(new Uint8Array(result));
+        });
+    }
+
+    /** SHA-1 of bytes; Promise of a plain Array. */
+    function sha1(bytes) { return digest('SHA-1', bytes); }
+
+    /** SHA-256 of bytes; Promise of a plain Array. */
+    function sha256(bytes) { return digest('SHA-256', bytes); }
+
+    /** SHA-384 of bytes; Promise of a plain Array. */
+    function sha384(bytes) { return digest('SHA-384', bytes); }
+
+    /** SHA-512 of bytes; Promise of a plain Array. */
+    function sha512(bytes) { return digest('SHA-512', bytes); }
+
+    // crypto.getRandomValues accepts at most 65536 bytes per call
+    var RANDOM_QUOTA = 65536;
+
+    /**
+     * `n` cryptographically secure random bytes (synchronous), as a plain Array. `n` must be a non-negative
+     * integer.
+     */
+    function randomBytes(n) {
+        if (typeof n !== 'number' || !isFinite(n) || Math.floor(n) !== n || n < 0) {
+            throw new TypeError('randomBytes: expected a non-negative integer length');
+        }
+        var c = getCrypto();
+        var u8 = new Uint8Array(n);
+        for (var i = 0; i < n; i += RANDOM_QUOTA) {
+            c.getRandomValues(u8.subarray(i, Math.min(i + RANDOM_QUOTA, n)));
+        }
+        return toArray(u8);
+    }
+
     return {
         // bytes <-> base64 / base64url / hex
         b64ToBytes: b64ToBytes,
@@ -369,6 +432,13 @@
         arrayBufferToBytes: arrayBufferToBytes,
         bytesToArrayBuffer: bytesToArrayBuffer,
         concatBytes: concatBytes,
-        equalBytes: equalBytes
+        equalBytes: equalBytes,
+        // hashing (async, WebCrypto) and random bytes
+        digest: digest,
+        sha1: sha1,
+        sha256: sha256,
+        sha384: sha384,
+        sha512: sha512,
+        randomBytes: randomBytes
     };
 });

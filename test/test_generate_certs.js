@@ -14,6 +14,7 @@ const { execFileSync } = require('node:child_process');
 
 const fidoutils = require('../fidoutils.js');
 const mycertutil = require('../mycertutil.js');
+const myasn1util = require('../myasn1util.js');
 const enc = require('../myencodingutil.js');
 
 const GENERATOR = path.join(__dirname, '..', 'certs', 'generate_attestation_certs.js');
@@ -104,8 +105,8 @@ test('generator: extensions (SKI/AKI, basicConstraints, keyUsage, AAGUID, TPM SA
     // SKI is the SHA-1 of the subjectPublicKey bits (computed independently with openssl's SPKI export)
     for (const f of files) {
         const spki = new crypto.X509Certificate(certs[f]).publicKey.export({ type: 'spki', format: 'der' });
-        const bits = mycertutil.berToJavaScript(Array.from(spki)).contents;
-        const parsed = mycertutil.berListToJavaScript(bits);
+        const bits = myasn1util.berToJavaScript(Array.from(spki)).contents;
+        const parsed = myasn1util.berListToJavaScript(bits);
         const keyBits = Buffer.from(parsed[1].contents.slice(1));
         assert.equal(ski(certs[f]), crypto.createHash('sha1').update(keyBits).digest('hex'), f + ' SKI');
     }

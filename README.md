@@ -122,12 +122,11 @@ found 0 vulnerabilities
 
 This project no longer depends on `jsrsasign`. Encoding, certificate parsing and key handling are provided by these modules:
 
- - [myencodingutil.js](myencodingutil.js): base64, base64url, hex, UTF-8 and PEM conversions.
- - [mycertutil.js](mycertutil.js): X.509 / BER parsing and certificate accessors (WebCrypto only, no Node-specific code).
+ - [myencodingutil.js](myencodingutil.js): base64, base64url, hex, UTF-8 and PEM conversions, WebCrypto hashing and random bytes.
+ - [myasn1util.js](myasn1util.js): generic ASN.1 / BER / DER decoding and encoding primitives.
+ - [mycertutil.js](mycertutil.js): X.509 certificate parsing, accessors and builder.
  - [mykeyutil.js](mykeyutil.js): key generation, import/export, signing and verification (WebCrypto).
  - [mymtcutil.js](mymtcutil.js): Merkle Tree Certificate helpers (Node only).
-
-`myencodingutil.js`, `mycertutil.js` and `mykeyutil.js` are shared with the fido2viewer project and must stay byte-for-byte identical in both. `mymtcutil.js` is specific to each project.
 
 To run all of the tests: `npm test`.
 
@@ -331,8 +330,6 @@ Performing attestation and assertion for format: packed
 You can also login to the security settings page of your account on the ISV tenant using your browser and see the new registration:
 
 ![example1_registration](readme_images/example1_registration.png)
-
-An interesting exercise is to use the [fido2viewer](https://github.com/sbweeden/fido2viewer) that I have previously shared and use it to both unpack the attestation object from the registration request, and independently verify the signature of the assertion request.
 
 ## Running the second example
 

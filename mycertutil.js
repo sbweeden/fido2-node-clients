@@ -3,38 +3,30 @@
 // inspiration from https://blog.engelke.com/2014/10/21/web-crypto-and-x-509-certificates/
 
 /**
- * Environment-neutral (UMD) module; depends only on myencodingutil.js and the JavaScript language itself.
- * This file is shared, byte-for-byte identical, between fido2-node-clients and fido2viewer.
+ * Environment-neutral (UMD) module; depends on myencodingutil.js, myasn1util.js, mykeyutil.js and the JavaScript
+ * language itself. mykeyutil.js is used only by the certificate builder (buildCertificate), to sign.
+ * This file is shared, byte-for-byte identical, between fido2-node-clients, fido2viewer and the CMS.
+ * The BER/DER decoding primitives (berToJavaScript, berListToJavaScript, berDecode, berTypeName, ...) live in
+ * myasn1util.js and are not re-exported from here.
  *
  * Node:    const mycertutil = require('./mycertutil.js');
- * Browser: <script src="myencodingutil.js"></script> first, then <script src="mycertutil.js"></script> => global `mycertutil`
+ * Browser: <script src="myencodingutil.js"></script>, <script src="myasn1util.js"></script>,
+ *          <script src="mykeyutil.js"></script>, then <script src="mycertutil.js"></script> => global `mycertutil`
  */
 (function (root, factory) {
     if (typeof module === 'object' && module.exports) {
-        module.exports = factory(require('./myencodingutil.js'));
+        module.exports = factory(require('./myencodingutil.js'), require('./myasn1util.js'), require('./mykeyutil.js'));
     } else {
-        root.mycertutil = factory(root.myencodingutil);
+        root.mycertutil = factory(root.myencodingutil, root.myasn1util, root.mykeyutil);
     }
-})(typeof globalThis !== 'undefined' ? globalThis : this, function (enc) {
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (enc, asn1, mykeyutil) {
 
-/**
- * Extracts the bytes from an array beginning at index start, and continuing until
- * index end-1 or the end of the array is reached. Pass -1 for end if you want to
- * parse till the end of the array.
- */
-function bytesFromArray(o, start, end) {
-	// o may be a normal array of bytes, or it could be a JSON encoded Uint8Array
-	let len = o.length;
-	if (len == null) {
-		len = Object.keys(o).length;
-	}
-
-	let result = [];
-	for (let i = start; (end == -1 || i < end) && i < len; i++) {
-		result.push(o[i]);
-	}
-	return result;
-}
+const berToJavaScript = asn1.berToJavaScript;
+const berListToJavaScript = asn1.berListToJavaScript;
+const berBitStringValue = asn1.berBitStringValue;
+const berObjectIdentifierValue = asn1.berObjectIdentifierValue;
+const certToDERBytes = asn1.certToDERBytes;
+const isSequence = asn1.isSequence;
 
 const EXTENSION_ID_PROCESSORS = {
     "2.5.29.17": parseSubjectAltName
@@ -68,77 +60,6 @@ const OID_TO_COSE_PARAMS = {
 }
 
 
-function berToJavaScript(byteArray) {
-    "use strict";
-    var result = {};
-    var position = 0;
-
-    result.cls              = getClass();
-    result.structured       = getStructured();
-    result.tag              = getTag();
-    var length              = getLength(); // As encoded, which may be special value 0
-
-    if (length === 0x80) {
-        length = 0;
-        while (byteArray[position + length] !== 0 || byteArray[position + length + 1] !== 0) {
-            length += 1;
-        }
-        result.byteLength   = position + length + 2;
-        result.contents     = bytesFromArray(byteArray, position, position + length);
-    } else {
-        result.byteLength   = position + length;
-        result.contents     = bytesFromArray(byteArray, position, result.byteLength);
-    }
-
-    result.raw              = bytesFromArray(byteArray,0, result.byteLength); // May not be the whole input array
-    return result;
-
-    function getClass() {
-        var cls = (byteArray[position] & 0xc0) / 64;
-        // Consumes no bytes
-        return cls;
-    }
-
-    function getStructured() {
-        var structured = ((byteArray[0] & 0x20) === 0x20);
-        // Consumes no bytes
-        return structured;
-    }
-
-    function getTag() {
-        var tag = byteArray[0] & 0x1f;
-        position += 1;
-        if (tag === 0x1f) {
-            tag = 0;
-            while (byteArray[position] >= 0x80) {
-                tag = tag * 128 + byteArray[position] - 0x80;
-                position += 1;
-            }
-            tag = tag * 128 + (byteArray[position] & 0x7f);
-            position += 1;
-        }
-        return tag;
-    }
-
-    function getLength() {
-        var length = 0;
-
-        if (byteArray[position] < 0x80) {
-            length = byteArray[position];
-            position += 1;
-        } else {
-            var numberOfDigits = byteArray[position] & 0x7f;
-            position += 1;
-            length = 0;
-            for (var i=0; i<numberOfDigits; i++) {
-                length = length * 256 + byteArray[position];
-                position += 1;
-            }
-        }
-        return length;
-    }
-}
-
 function parseCertificate(byteArray) {
     var asn1 = berToJavaScript(byteArray);
     if (asn1.cls !== 0 || asn1.tag !== 16 || !asn1.structured) {
@@ -158,55 +79,6 @@ function parseCertificate(byteArray) {
     return cert;
 }
 
-function berListToJavaScript(byteArray) {
-    var result = new Array();
-    var nextPosition = 0;
-    while (nextPosition < byteArray.length) {
-        var nextPiece = berToJavaScript(bytesFromArray(byteArray,nextPosition, -1));
-        result.push(nextPiece);
-        nextPosition += nextPiece.byteLength;
-    }
-    return result;
-}
-
-/**
- * Decodes one BER/DER TLV and, recursively, everything inside its constructed elements.
- * @param {number[]} byteArray the TLV bytes (anything after the first complete TLV is ignored)
- * @returns {{cls: number, structured: boolean, tag: number, byteLength: number, contents: number[], raw: number[], sub: Array|null}}
- *   the berToJavaScript result with an extra `sub`: the decoded children (in order) of a constructed element, or null for a
- *   primitive one. Use berTypeName(node) for a readable name, and node.contents for the V bytes.
- */
-function berDecode(byteArray) {
-    return berDecodeTree(berToJavaScript(byteArray));
-}
-
-function berDecodeTree(piece) {
-    piece.sub = piece.structured ? berListToJavaScript(piece.contents).map(berDecodeTree) : null;
-    return piece;
-}
-
-const UNIVERSAL_TYPE_NAMES = {
-    0: "EOC", 1: "BOOLEAN", 2: "INTEGER", 3: "BIT_STRING", 4: "OCTET_STRING", 5: "NULL", 6: "OBJECT_IDENTIFIER",
-    7: "ObjectDescriptor", 8: "EXTERNAL", 9: "REAL", 10: "ENUMERATED", 11: "EMBEDDED_PDV", 12: "UTF8String",
-    16: "SEQUENCE", 17: "SET", 18: "NumericString", 19: "PrintableString", 20: "TeletexString", 21: "VideotexString",
-    22: "IA5String", 23: "UTCTime", 24: "GeneralizedTime", 25: "GraphicString", 26: "VisibleString",
-    27: "GeneralString", 28: "UniversalString", 30: "BMPString"
-};
-
-/**
- * @param {{cls: number, tag: number}} piece a berToJavaScript / berDecode result
- * @returns {string} the universal type name ("SEQUENCE", "OCTET_STRING", ...), "[n]" for a context-specific tag,
- *   or "Universal_n", "Application_n" or "Private_n" for anything else
- */
-function berTypeName(piece) {
-    switch (piece.cls) {
-    case 0: return UNIVERSAL_TYPE_NAMES[piece.tag] || ("Universal_" + piece.tag);
-    case 1: return "Application_" + piece.tag;
-    case 2: return "[" + piece.tag + "]";
-    default: return "Private_" + piece.tag;
-    }
-}
-
 function parseSignatureValue(asn1) {
     if (asn1.cls !== 0 || asn1.tag !== 3 || asn1.structured) {
         throw new Error("Bad signature value. Not a BIT STRING.");
@@ -214,13 +86,6 @@ function parseSignatureValue(asn1) {
     var sig = {asn1: asn1};   // Useful for debugging
     sig.bits = berBitStringValue(asn1.contents);
     return sig;
-}
-
-function berBitStringValue(byteArray) {
-    return {
-        unusedBits: byteArray[0],
-        bytes: bytesFromArray(byteArray, 1, -1)
-    };
 }
 
 function parseAlgorithmIdentifier(asn1) {
@@ -243,22 +108,6 @@ function parseAlgorithmIdentifier(asn1) {
         alg.parameters = null;  // It is optional
     }
     return alg;
-}
-
-function berObjectIdentifierValue(byteArray) {
-    var oid = Math.floor(byteArray[0] / 40) + "." + byteArray[0] % 40;
-    var position = 1;
-    while(position < byteArray.length) {
-        var nextInteger = 0;
-        while (byteArray[position] >= 0x80) {
-            nextInteger = nextInteger * 0x80 + (byteArray[position] & 0x7f);
-            position += 1;
-        }
-        nextInteger = nextInteger * 0x80 + byteArray[position];
-        position += 1;
-        oid += "." + nextInteger;
-    }
-    return oid;
 }
 
 function parseTBSCertificate(asn1) {
@@ -697,32 +546,10 @@ const EC_CURVE_NAMES = {
 };
 
 /**
- * Normalises a certificate to DER bytes.
- * @param input DER bytes (Array, Uint8Array, ArrayBuffer), a PEM string, or a bare base64 body string
- * @returns {number[]} DER bytes as a plain Array
- */
-function certToDERBytes(input) {
-    let bytes;
-    if (typeof input === "string") {
-        bytes = (input.indexOf("-----BEGIN") >= 0) ? enc.pemToBytes(input) : enc.b64ToBytes(input);
-    } else {
-        bytes = enc.arrayBufferToBytes(input);
-    }
-    if (bytes.length === 0 || bytes[0] !== 0x30) {
-        throw new Error("Not an X.509 certificate: expected DER bytes starting with a SEQUENCE");
-    }
-    return bytes;
-}
-
-/**
  * Normalises a certificate to lower-case DER hex.
  */
 function certToHex(input) {
     return enc.bytesToHex(certToDERBytes(input));
-}
-
-function isSequence(piece) {
-    return piece.cls === 0 && piece.tag === 16 && piece.structured;
 }
 
 /**
@@ -989,7 +816,7 @@ function certTimeToDate(timeString) {
  * @returns {{oid: string, critical: boolean, valueBytes: number[], valueTLVBytes: number[]}[]} an empty Array when the
  *   certificate has no extensions. For each entry:
  *   - valueTLVBytes: the contents of the extnValue OCTET STRING, i.e. the complete DER encoding (tag, length, contents)
- *     of the extension value. Pass it straight to berDecode(valueTLVBytes), which takes a plain Array of bytes.
+ *     of the extension value. Pass it straight to myasn1util.berDecode(valueTLVBytes), which takes a plain Array of bytes.
  *   - valueBytes: the contents (V) of that value without its own tag and length
  *     (e.g. the 16 AAGUID bytes of an extension whose value is an OCTET STRING).
  *   - critical: true when the extension has a BOOLEAN that is not 0.
@@ -1339,11 +1166,193 @@ function formatCertificateText(input) {
     return out.join("\n");
 }
 
+// ---------------------------------------------------------------- X.509 certificate builder
+// All functions return plain Arrays of bytes (DER) unless stated otherwise.
+
+const derSequence = asn1.derSequence;
+const derSet = asn1.derSet;
+const derBoolean = asn1.derBoolean;
+const derOctetString = asn1.derOctetString;
+const derBitString = asn1.derBitString;
+const derInteger = asn1.derInteger;
+const derOID = asn1.derOID;
+const tlv = asn1.tlv;
+
+const CERT_DAYS = 9999; // default validity, same as -days 9999 for openssl
+
+const DN_ATTRIBUTE_OIDS = { C: "2.5.4.6", O: "2.5.4.10", OU: "2.5.4.11", CN: "2.5.4.3" };
+
+/**
+ * Date -> DER Time. RFC 5280: UTCTime up to and including 2049, GeneralizedTime from 2050.
+ */
+function derTime(d) {
+    const p = function (n) { return String(n).padStart(2, "0"); };
+    const rest = p(d.getUTCMonth() + 1) + p(d.getUTCDate()) + p(d.getUTCHours()) + p(d.getUTCMinutes()) + p(d.getUTCSeconds()) + "Z";
+    const year = d.getUTCFullYear();
+    return (year < 2050)
+        ? tlv(0x17, enc.utf8ToBytes(p(year % 100) + rest))
+        : tlv(0x18, enc.utf8ToBytes(String(year) + rest));
+}
+
+/**
+ * Converts an openssl style subject string like "/C=US/O=IBM/CN=Example" to a DER encoded Name. The string ""
+ * gives an empty Name. Supported attribute types are C (PrintableString), O, OU and CN (UTF8String).
+ */
+function derName(dn) {
+    const rdns = String(dn).split("/").filter(function (s) { return s.length > 0; }).map(function (pair) {
+        const idx = pair.indexOf("=");
+        const type = pair.substring(0, idx);
+        if (idx < 0 || !Object.prototype.hasOwnProperty.call(DN_ATTRIBUTE_OIDS, type)) {
+            throw new Error("Unsupported distinguished name attribute: " + pair);
+        }
+        const value = enc.utf8ToBytes(pair.substring(idx + 1));
+        return derSet(derSequence(derOID(DN_ATTRIBUTE_OIDS[type]), tlv(type === "C" ? 0x13 : 0x0c, value)));
+    });
+    return derSequence.apply(null, rdns);
+}
+
+/**
+ * X.509v3 extension: extnID, critical flag (omitted when false) and the DER encoded extension value.
+ */
+function derExtension(oid, critical, valueDER) {
+    return derSequence(derOID(oid), critical ? derBoolean(true) : [], derOctetString(valueDER));
+}
+
+/**
+ * The key identifier (RFC 5280 4.2.1.2 method 1) of a SubjectPublicKeyInfo: the SHA-1 of the value of the
+ * subjectPublicKey BIT STRING. Returns a Promise of the 20 bytes.
+ */
+function computeKeyIdentifier(spkiDER) {
+    return Promise.resolve().then(function () {
+        const spki = berToJavaScript(enc.concatBytes(spkiDER));
+        if (!isSequence(spki)) {
+            throw new Error("Bad SubjectPublicKeyInfo. Not a SEQUENCE.");
+        }
+        const pieces = berListToJavaScript(spki.contents);
+        if (pieces.length !== 2 || pieces[1].cls !== 0 || pieces[1].tag !== 3 || pieces[1].structured) {
+            throw new Error("Bad SubjectPublicKeyInfo. Wrong child objects.");
+        }
+        return enc.sha1(berBitStringValue(pieces[1].contents).bytes);
+    });
+}
+
+/** SubjectKeyIdentifier extension for the key identifier bytes (see computeKeyIdentifier). */
+function extSubjectKeyIdentifier(keyIdentifier) {
+    return derExtension("2.5.29.14", false, derOctetString(keyIdentifier));
+}
+
+/** AuthorityKeyIdentifier extension (keyIdentifier form) for the issuer's key identifier bytes. */
+function extAuthorityKeyIdentifier(issuerKeyIdentifier) {
+    return derExtension("2.5.29.35", false, derSequence(tlv(0x80, issuerKeyIdentifier)));
+}
+
+/** Critical basicConstraints, with an optional pathLenConstraint. */
+function extBasicConstraints(isCA, pathLen) {
+    return derExtension("2.5.29.19", true, derSequence(
+        isCA ? derBoolean(true) : [],
+        (pathLen !== undefined && pathLen !== null) ? derInteger([pathLen]) : []));
+}
+
+/**
+ * Critical keyUsage. keyUsageByte holds the first 8 named bits (digitalSignature = 0x80 ... keyCertSign = 0x04,
+ * cRLSign = 0x02); unusedBits is the number of unused trailing bits in that byte.
+ */
+function extKeyUsageBits(keyUsageByte, unusedBits) {
+    return derExtension("2.5.29.15", true, derBitString([keyUsageByte], unusedBits));
+}
+
+/** The FIDO AAGUID extension: an OCTET STRING containing the 16 byte AAGUID (a UUID string, dashes optional). */
+function extFidoAAGUID(aaguid) {
+    return derExtension("1.3.6.1.4.1.45724.1.1.4", false, derOctetString(enc.hexToBytes(String(aaguid).replace(/-/g, ""))));
+}
+
+/**
+ * Critical subjectAltName with a directoryName that holds the TPM model, manufacturer and version attributes
+ * (a single multi-valued RDN):
+ *   DirName:/2.23.133.2.3=id:1+2.23.133.2.2=<tpmModel>+2.23.133.2.1=id:<tpmManufacturerId>
+ */
+function extTPMSubjectAltName(tpmModel, tpmManufacturerId) {
+    const attr = function (oid, value) { return derSequence(derOID(oid), tlv(0x0c, enc.utf8ToBytes(value))); };
+    const rdn = derSet(
+        attr("2.23.133.2.3", "id:1"),
+        attr("2.23.133.2.2", tpmModel),
+        attr("2.23.133.2.1", "id:" + tpmManufacturerId));
+    return derExtension("2.5.29.17", true, derSequence(tlv(0xa4, derSequence(rdn))));
+}
+
+const SIGNATURE_ALGORITHM_IDENTIFIERS = {
+    "-7": function () { return derSequence(derOID("1.2.840.10045.4.3.2")); },                        // ecdsa-with-SHA256, parameters absent
+    "-257": function () { return derSequence(derOID("1.2.840.113549.1.1.11"), tlv(0x05)); }          // sha256WithRSAEncryption, NULL parameters
+};
+
+/**
+ * Creates an X.509v3 certificate and returns a Promise of the DER bytes (use enc.bytesToPem(der, "CERTIFICATE") for PEM).
+ *
+ * @param options.subjectDN / options.issuerDN openssl style DN strings ("" is an empty DN)
+ * @param options.spki subject public key as SubjectPublicKeyInfo DER bytes
+ * @param options.extensions array of DER encoded extensions (see derExtension and the ext* helpers); may be empty
+ * @param options.algId COSE algorithm of the issuer key: -7 (ecdsa-with-SHA256) or -257 (sha256WithRSAEncryption)
+ * @param options.signer the issuer private key as a CryptoKey (signed with mykeyutil.signBytesWithPrivateKey), or a
+ *        function (tbsBytes) => bytes | Promise of bytes that returns the signature (DER for ECDSA, raw for RSA)
+ * @param options.serial optional serial number bytes (default: 16 random bytes with the top bit cleared)
+ * @param options.notBefore / options.notAfter optional Dates (default: now, and now + 9999 days)
+ */
+function buildCertificate(options) {
+    return Promise.resolve().then(function () {
+        const sigAlgBuilder = SIGNATURE_ALGORITHM_IDENTIFIERS[String(options.algId)];
+        if (!sigAlgBuilder) {
+            throw new Error("Unsupported certificate signing algorithm: " + options.algId + ". Supported: -7 (ES256), -257 (RS256).");
+        }
+        if (options.signer == null) {
+            throw new Error("A signer (CryptoKey or function) is required.");
+        }
+        const sigAlg = sigAlgBuilder();
+
+        let serial = options.serial ? enc.concatBytes(options.serial) : enc.randomBytes(16);
+        if (!options.serial) {
+            serial[0] &= 0x7f; // positive
+        }
+
+        const notBefore = options.notBefore || new Date();
+        let notAfter = options.notAfter;
+        if (!notAfter) {
+            notAfter = new Date(notBefore.getTime());
+            notAfter.setUTCDate(notAfter.getUTCDate() + CERT_DAYS);
+        }
+
+        const extensions = options.extensions || [];
+        const tbsCertificate = derSequence(
+            tlv(0xa0, derInteger([2])), // version v3
+            derInteger(serial),
+            sigAlg,
+            derName(options.issuerDN),
+            derSequence(derTime(notBefore), derTime(notAfter)),
+            derName(options.subjectDN),
+            enc.concatBytes(options.spki),
+            extensions.length > 0 ? tlv(0xa3, derSequence.apply(null, extensions)) : []
+        );
+
+        const signaturePromise = (typeof options.signer === "function")
+            ? Promise.resolve(options.signer(tbsCertificate))
+            : mykeyutil.signBytesWithPrivateKey(options.algId, options.signer, tbsCertificate);
+        return signaturePromise.then(function (signature) {
+            return derSequence(tbsCertificate, sigAlg, derBitString(enc.concatBytes(signature)));
+        });
+    });
+}
+
 return {
-    berToJavaScript: berToJavaScript,
-    berListToJavaScript: berListToJavaScript,
-    berDecode: berDecode,
-    berTypeName: berTypeName,
+    derTime: derTime,
+    derName: derName,
+    derExtension: derExtension,
+    extSubjectKeyIdentifier: extSubjectKeyIdentifier,
+    extAuthorityKeyIdentifier: extAuthorityKeyIdentifier,
+    extBasicConstraints: extBasicConstraints,
+    extKeyUsageBits: extKeyUsageBits,
+    extFidoAAGUID: extFidoAAGUID,
+    extTPMSubjectAltName: extTPMSubjectAltName,
+    computeKeyIdentifier: computeKeyIdentifier,
+    buildCertificate: buildCertificate,
     parseCertificate: parseCertificate,
     parsePublicKeyBytes: parsePublicKeyBytes,
     certToDERBytes: certToDERBytes,

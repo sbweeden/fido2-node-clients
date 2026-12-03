@@ -4,11 +4,11 @@
  * Uses the SubtleCrypto library to implement a range of utility functions suitable for FIDO operations.
  * Useful examples found at: https://gist.github.com/pedrouid/b4056fd1f754918ddae86b32cf7d803e
  *
- * Environment-neutral (UMD) module; depends on myencodingutil.js, mycertutil.js and WebCrypto.
+ * Environment-neutral (UMD) module; depends on myencodingutil.js, myasn1util.js and WebCrypto.
  * This file is shared, byte-for-byte identical, between fido2-node-clients and fido2viewer.
  *
  * Node:    const mykeyutil = require('./mykeyutil.js');
- * Browser: <script src="myencodingutil.js"></script>, <script src="mycertutil.js"></script>,
+ * Browser: <script src="myencodingutil.js"></script>, <script src="myasn1util.js"></script>,
  *          then <script src="mykeyutil.js"></script> => global `mykeyutil`
  */
 
@@ -19,19 +19,19 @@
         const CryptoKey = root.CryptoKey || (webcrypto && webcrypto.CryptoKey);
         module.exports = factory(
             require('./myencodingutil.js'),
-            require('./mycertutil.js'),
+            require('./myasn1util.js'),
             webcrypto,
             CryptoKey
         );
     } else {
         root.mykeyutil = factory(
             root.myencodingutil,
-            root.mycertutil,
+            root.myasn1util,
             root.crypto,
             root.CryptoKey
         );
     }
-})(typeof globalThis !== 'undefined' ? globalThis : this, function (enc, mycertutil, crypto, CryptoKey) {
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (enc, asn1, crypto, CryptoKey) {
 
 // values from IANA COSE Algorithms registry
 // https://www.iana.org/assignments/cose/cose.xhtml#algorithms
@@ -1023,8 +1023,8 @@ function getPublicKeyFromCertBytes(cert, verificationAlgorithmId) {
             ];
 
             // this is really a sanity check for the types of subject public keys we support in a certificate
-            let x509Cert = mycertutil.parseCertificate(cert);
-            let spkiAlgorithm = x509Cert.tbsCertificate.subjectPublicKeyInfo.algorithm.algorithm;
+            let certSPKI = asn1.getCertificateSPKI(cert);
+            let spkiAlgorithm = certSPKI.algorithm;
             if (supportedSPKIAlgorithms.indexOf(spkiAlgorithm) < 0) {
                 reject("Certificate subject public key algorithm " + spkiAlgorithm + " is not supported yet.");
                 return;
@@ -1038,7 +1038,7 @@ function getPublicKeyFromCertBytes(cert, verificationAlgorithmId) {
 
             crypto.subtle.importKey(
                 'spki',
-                new Uint8Array(x509Cert.tbsCertificate.subjectPublicKeyInfo.asn1.raw).buffer,
+                new Uint8Array(certSPKI.spkiBytes).buffer,
                 supportedAlgInfo.createParams,
                 true,
                 ["verify"]
@@ -1152,9 +1152,9 @@ async function validateSignature(algId, publicKey, sigBaseBytes, sigBytes) {
         // reverse what we did in the signBytesWithPrivateKey function
         let xBytes = null;
         let yBytes = null;
-        let sig = mycertutil.berToJavaScript(sigBytes);
+        let sig = asn1.berToJavaScript(sigBytes);
         if (sig.cls == 0 && sig.tag == 16 && sig.structured) {
-            let sigSeq = mycertutil.berListToJavaScript(sig.contents);
+            let sigSeq = asn1.berListToJavaScript(sig.contents);
             if (sigSeq != null && sigSeq.length == 2) {
                 let r = sigSeq[0];
                 let s = sigSeq[1];
@@ -1220,10 +1220,10 @@ async function validateSignature(algId, publicKey, sigBaseBytes, sigBytes) {
  * @returns {Promise<string>} - A Promise that resolves to the hex SKI
 */
 function calculateSKI(certBytes) {
-    let parsedCertificate = mycertutil.parseCertificate(certBytes);
+    let certSPKI = asn1.getCertificateSPKI(certBytes);
     return crypto.subtle.digest(
         { name: 'SHA-1' },
-        new Uint8Array(parsedCertificate.tbsCertificate.subjectPublicKeyInfo.bits.bytes)
+        new Uint8Array(certSPKI.keyBitsBytes)
     ).then(skiBytesAB => {
         return enc.bytesToHex(skiBytesAB);
     });

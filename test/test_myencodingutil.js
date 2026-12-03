@@ -287,10 +287,56 @@ function testmyencodingutil() {
         });
     });
 
-    console.log('myencodingutil tests: ' + passed + ' passed, ' + failed + ' failed');
-    if (failed > 0) {
-        process.exitCode = 1;
-    }
+    // ------------------------------------------------------------------ hashing and randomBytes
+    var crypto = require('node:crypto');
+    var testData = enc.utf8ToBytes('The quick brown fox jumps over the lazy dog');
+    var expectedSha1 = crypto.createHash('sha1').update(Buffer.from(testData)).digest('hex');
+    var expectedSha256 = crypto.createHash('sha256').update(Buffer.from(testData)).digest('hex');
+    var expectedSha384 = crypto.createHash('sha384').update(Buffer.from(testData)).digest('hex');
+    var expectedSha512 = crypto.createHash('sha512').update(Buffer.from(testData)).digest('hex');
+
+    Promise.all([
+        enc.sha1(testData).then(function (res) {
+            check('sha1 result is plain Array', isPlainArray(res), true);
+            check('sha1 hash vector', enc.bytesToHex(res), expectedSha1);
+        }),
+        enc.sha256(testData).then(function (res) {
+            check('sha256 result is plain Array', isPlainArray(res), true);
+            check('sha256 hash vector', enc.bytesToHex(res), expectedSha256);
+        }),
+        enc.sha384(testData).then(function (res) {
+            check('sha384 result is plain Array', isPlainArray(res), true);
+            check('sha384 hash vector', enc.bytesToHex(res), expectedSha384);
+        }),
+        enc.sha512(testData).then(function (res) {
+            check('sha512 result is plain Array', isPlainArray(res), true);
+            check('sha512 hash vector', enc.bytesToHex(res), expectedSha512);
+        }),
+        enc.digest('SHA-256', testData).then(function (res) {
+            check('digest SHA-256', enc.bytesToHex(res), expectedSha256);
+        })
+    ]).then(function () {
+        var r0 = enc.randomBytes(0);
+        check('randomBytes(0) is plain array', isPlainArray(r0), true);
+        check('randomBytes(0) length', r0.length, 0);
+
+        var r32 = enc.randomBytes(32);
+        check('randomBytes(32) is plain array', isPlainArray(r32), true);
+        check('randomBytes(32) length', r32.length, 32);
+
+        var r70k = enc.randomBytes(70000);
+        check('randomBytes(70000) length (exceeds 64KB quota)', r70k.length, 70000);
+
+        checkThrows('randomBytes negative length', function () { enc.randomBytes(-1); });
+        checkThrows('randomBytes non-integer', function () { enc.randomBytes(1.5); });
+        checkThrows('randomBytes non-number', function () { enc.randomBytes('10'); });
+
+        console.log('myencodingutil tests: ' + passed + ' passed, ' + failed + ' failed');
+        if (failed > 0) {
+            process.exitCode = 1;
+        }
+    });
+
     return { passed: passed, failed: failed };
 }
 

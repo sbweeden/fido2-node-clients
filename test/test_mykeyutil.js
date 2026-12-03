@@ -286,14 +286,14 @@ test('source has no jsrsasign, no native Buffer helpers, and no node:* outside t
     assert.strictEqual(src.includes('fromBase64Url'), false, 'source must not mention fromBase64Url');
 
     // Inside the factory body (after line 30), there should be no require('node:...') and no bare Buffer.
-    const body = src.substring(src.indexOf('function (enc, mycertutil, crypto, CryptoKey) {'));
+    const body = src.substring(src.indexOf('function (enc, asn1, crypto, CryptoKey) {'));
     assert.strictEqual(body.includes('require('), false, 'factory body must not call require()');
     assert.strictEqual(/\bBuffer\b/.test(body), false, 'factory body must not use Buffer');
 });
 
-test('UMD wrapper: browser path (no module, global myencodingutil/mycertutil/crypto/CryptoKey) in a vm context', async () => {
+test('UMD wrapper: browser path (no module, global myencodingutil/myasn1util/crypto/CryptoKey) in a vm context', async () => {
     const encSrc = fs.readFileSync(path.join(__dirname, '..', 'myencodingutil.js'), 'utf8');
-    const certSrc = fs.readFileSync(path.join(__dirname, '..', 'mycertutil.js'), 'utf8');
+    const asn1Src = fs.readFileSync(path.join(__dirname, '..', 'myasn1util.js'), 'utf8');
     const keySrc = fs.readFileSync(path.join(__dirname, '..', 'mykeyutil.js'), 'utf8');
 
     const sandbox = {
@@ -313,8 +313,8 @@ test('UMD wrapper: browser path (no module, global myencodingutil/mycertutil/cry
     const ctx = vm.createContext(sandbox);
     vm.runInContext(encSrc, ctx);
     assert.ok(sandbox.myencodingutil, 'myencodingutil loaded in vm');
-    vm.runInContext(certSrc, ctx);
-    assert.ok(sandbox.mycertutil, 'mycertutil loaded in vm');
+    vm.runInContext(asn1Src, ctx);
+    assert.ok(sandbox.myasn1util, 'myasn1util loaded in vm');
     vm.runInContext(keySrc, ctx);
     assert.ok(sandbox.mykeyutil, 'mykeyutil loaded in vm');
 

@@ -4,7 +4,7 @@
   "description": "Command line app for acting as a FIDO client",
   "main": "fido2client.js",
   "scripts": {
-    "test": "node test/test_myencodingutil.js && node test/test_rsassa-pss.js && node --test test/test_mycertutil.js test/test_mykeyutil.js test/test_attestation_formats.js test/test_clients.js test/test_jwt_bearer.js test/test_generate_certs.js test/test_mtc_primitives.js test/test_mtc.js",
+    "test": "node test/test_myencodingutil.js && node test/test_rsassa-pss.js && node --test test/test_myasn1util.js test/test_mycertutil.js test/test_mykeyutil.js test/test_attestation_formats.js test/test_clients.js test/test_jwt_bearer.js test/test_generate_certs.js test/test_mtc_primitives.js test/test_mtc.js",
     "test:mtc-primitives": "node --test test/test_mtc_primitives.js",
     "test:mtc": "node --test test/test_mtc.js"
   },
