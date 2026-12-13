@@ -426,9 +426,9 @@ Running either `generate_attestation_certs` script (see [Establishing FIDO Attes
 | `rootCA-mldsa87.key` / `rootCA-mldsa87.pem` | Self-signed ML-DSA-87 (COSE alg `-50`) vendor root CA, DN `/C=US/O=IBM/CN=FIDOTEST-MTC-ROOT` |
 | `mtc-batch.key` | Authenticator batch attestation key, ML-DSA-44 (COSE alg `-48`) |
 | `mtc.aaguid` | AAGUID of the test authenticator |
-| `fidotest-mtc.json` | MDS3 metadata statement: `attestationRootCertificates` plus `mtcTrustAnchors` (`caId`, signed `subtrees` checkpoint, `batchKeys` with `coseKey`, validity and Merkle `mtcProof`) |
+| `fidotest-mtc.json` | MDS3 metadata statement: `attestationRootCertificates` plus `mtcTrustAnchors` (`caId`, `hashAlg`, signed `subtrees` checkpoint, `revokedSerials`, `batchKeys` with `coseKey`, validity, `firmwareVersion` and the Merkle `inclusionPath`) |
 
-`fidotest-mtc.json` describes a 1024 leaf RFC 9162 Merkle tree in which leaf 0 is the real batch key (the other leaves are deterministic placeholders). Load it on your FIDO2 server in the same way as the other metadata files. All binary values in it are standard base64.
+`fidotest-mtc.json` describes a 1024 leaf RFC 9162 Merkle tree in which leaf 0 is the real batch key (the other leaves are deterministic placeholders). Load it on your FIDO2 server in the same way as the other metadata files. The `mtcTrustAnchors` section has the same shape as the third party `fidont_mds3_metadata.json` (see [bobplans/mtcfindings.md](bobplans/mtcfindings.md)): binary values (`caId`, `rootHash`, `signature`, `coseKey`, `inclusionPath[]`) are base64url without padding, each batch key carries its Merkle proof as an `inclusionPath` array of 32 byte hashes (leaf upwards), and `firmwareVersion` (256) is committed in the log entry. `attestationRootCertificates` remain standard base64 DER certificates.
 
 The `mtc` block of `FIDO2_CLIENT_CONFIG` (hex encoded binary values) tells the client which batch key to sign with and what to report in the diagnostic extension. Its fields are documented in [.env.example](.env.example). As with the other attestation formats, copy the generated `FIDO2_CLIENT_CONFIG` value into your `.env` file.
 
@@ -442,7 +442,7 @@ Use `mtc` as the attestation format, exactly as for the other formats. For examp
 let attestationFormats = [ "mtc" ];
 ```
 
-To include the in-band diagnostic extension (`authenticatorData.extensions["mtc-debug"]` and `clientExtensionResults.mtcDebug`) the credential creation options must contain `extensions: { mtcDebug: true }` (the examples pass through whatever `extensions` the server returns in its attestation options, so for the ISV/ISVA examples either the server must supply it or you add it to the options in your own code before calling `fidoutils.processCredentialCreationOptions`). It is only honoured when the format is `mtc`; for any other format it is ignored. The extension carries the COSE public key, validity window, Merkle proof and root hash from the `mtc` configuration block, and `deviceSerial` only when `attestation: "enterprise"` was requested. Because the extension is part of `authenticatorData`, `attStmt.sig` covers it.
+To include the in-band diagnostic extension (`authenticatorData.extensions["mtc-debug"]` and `clientExtensionResults.mtcDebug`) the credential creation options must contain `extensions: { mtcDebug: true }` (the examples pass through whatever `extensions` the server returns in its attestation options, so for the ISV/ISVA examples either the server must supply it or you add it to the options in your own code before calling `fidoutils.processCredentialCreationOptions`). It is only honoured when the format is `mtc`; for any other format it is ignored. The extension carries the COSE public key, validity window, firmware version, Merkle proof and root hash from the `mtc` configuration block (`mtcProof` is the draft-ietf-plants `MTCProof` structure: extensions, subtree `start`/`end`, inclusion proof and signatures), and `deviceSerial` only when `attestation: "enterprise"` was requested. Because the extension is part of `authenticatorData`, `attStmt.sig` covers it.
 
 The signature is made over the raw bytes `authenticatorData || SHA-256(clientDataJSON)`, with no additional pre-hash.
 
@@ -462,13 +462,13 @@ const result = await fidoutils.verifyMTCAttestation(attestationObject, clientDat
 It rejects (the promise fails with `MTC attestation verification failed: <reason>`) unless all of the following hold:
 
  1. `fmt` is `mtc` and `attStmt` contains exactly `alg`, `sig` and `mtcCert { caId, serial }`.
- 2. The attestation key for `(caId, serial)` is found in `mtcTrustAnchors[].batchKeys[]` (and the metadata AAGUID, if present, equals the authenticator's AAGUID).
+ 2. The attestation key for `(caId, serial)` is found in `mtcTrustAnchors[].batchKeys[]` (and the metadata AAGUID, if present, equals the authenticator's AAGUID). The trust anchor's `hashAlg`, if present, must be `sha-256`. Binary metadata values may be base64 or base64url, padded or not.
  3. `attStmt.sig` verifies over `authenticatorData || clientDataHash` with that key, and the COSE_Key `alg` equals `attStmt.alg`.
- 4. The current time is within `notBefore`/`notAfter`, and the serial is not in an optional `revokedSerialRanges` list.
- 5. The `FidoMtcLogEntry` rebuilt from the registration (it commits the AAGUID, serial, validity and `SHA-256(coseKey)`) climbs the supplied Merkle path to `subtrees[].rootHash`.
+ 4. The current time is within `notBefore`/`notAfter`, and the serial is not in an optional `revokedSerialRanges` or `revokedSerials` list (elements are a serial, an inclusive `{ start, end }` range, or a `[start, end]` pair).
+ 5. The `FidoMtcLogEntry` rebuilt from the registration (it commits the AAGUID, serial, validity, firmware version and `SHA-256(coseKey)`) climbs the supplied Merkle path (`batchKeys[].inclusionPath`, or the legacy single `batchKeys[].mtcProof` blob of concatenated hashes) to `subtrees[].rootHash`.
  6. The ML-DSA-87 signature over the `FidoMtcSubtreeCheckpoint` verifies against a certificate in `attestationRootCertificates`.
 
-`options` is `{ allowInBand: false, acceptableAlgs: [-48, -49, -50, -7], now: <unix seconds> }`. With `allowInBand: true`, and no matching entry in the metadata, verification can fall back to the `mtc-debug` extension and checks only the Merkle path to the in-band root hash. That mode needs no metadata but there is no trust anchor, so the result has `trusted: false` and must not be used as a trust decision.
+`options` is `{ allowInBand: false, acceptableAlgs: [-48, -49, -50, -7], now: <unix seconds> }`. With `allowInBand: true`, and no matching entry in the metadata, verification can fall back to the `mtc-debug` extension and checks only the Merkle path to the in-band root hash. The in-band `mtcProof` is parsed as an `MTCProof` structure (which supplies the subtree `start`/`end`); a raw concatenation of 32 byte hashes (aligned perfect subtree assumed) is still accepted. That mode needs no metadata but there is no trust anchor, so the result has `trusted: false` and must not be used as a trust decision.
 
 `fidoutils.assertNoMTCDebugUnlessMTC(attestationObject, clientExtensionResults)` implements the rule that a Relying Party must fail a registration that carries `mtc-debug` output with a format other than `mtc`.
 
