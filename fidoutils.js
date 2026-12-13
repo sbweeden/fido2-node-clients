@@ -1304,16 +1304,85 @@ function mtcToBuffer(v, name) {
 	return mtcFail(name + " is not a byte string");
 }
 
-// like mtcToBuffer, but metadata (MDS3 style JSON) carries binary values as standard base64 strings
+// like mtcToBuffer, but metadata (MDS3 style JSON) carries binary values as base64 or base64url strings,
+// with or without padding (the fidont authenticator metadata uses unpadded base64url)
 function mtcMetaBytes(v, name) {
 	if (typeof v === "string") {
 		// myencodingutil is lenient, so check strictly here: verification must fail closed
-		if (!/^[A-Za-z0-9+/]*={0,2}$/.test(v)) {
+		if (!/^[A-Za-z0-9+/_-]*={0,2}$/.test(v) || v.replace(/=+$/, "").length % 4 === 1) {
 			mtcFail(name + " is not valid base64");
 		}
-		return Buffer.from(enc.b64ToBytes(v));
+		return Buffer.from(enc.b64uToBytes(v));
 	}
 	return mtcToBuffer(v, name);
+}
+
+// Merkle proof of a metadata batch key: either batchKey.inclusionPath (array of 32 byte hashes, as emitted by the
+// fidont authenticator and by certs/generate_attestation_certs.js) or the legacy batchKey.mtcProof (one blob of
+// concatenated 32 byte hashes). An empty inclusionPath is a valid (empty) proof for a single leaf subtree.
+function mtcBatchKeyProof(batchKey) {
+	if (batchKey.mtcProof != null && batchKey.inclusionPath != null) {
+		mtcFail("batchKeys[] has both mtcProof and inclusionPath");
+	}
+	if (batchKey.inclusionPath != null) {
+		if (!Array.isArray(batchKey.inclusionPath)) {
+			mtcFail("batchKeys[].inclusionPath is not an array");
+		}
+		return Buffer.concat(batchKey.inclusionPath.map((h) => {
+			let b = mtcMetaBytes(h, "batchKeys[].inclusionPath[]");
+			if (b.length !== 32) {
+				mtcFail("batchKeys[].inclusionPath[] element is not 32 bytes");
+			}
+			return b;
+		}));
+	}
+	return batchKey.mtcProof == null ? null : mtcMetaBytes(batchKey.mtcProof, "batchKeys[].mtcProof");
+}
+
+// true if the serial is listed in a revocation list: elements are a single serial (number, bigint or decimal string),
+// an inclusive { start, end } range, or a [start, end] pair
+function mtcSerialRevoked(list, serial, name) {
+	if (!Array.isArray(list)) {
+		mtcFail(name + " is not an array");
+	}
+	for (const r of list) {
+		let start;
+		let end;
+		if (Array.isArray(r) && r.length === 2) {
+			start = mtcToUint64(r[0], name + "[]");
+			end = mtcToUint64(r[1], name + "[]");
+		} else if (r != null && typeof r === "object" && !Array.isArray(r)) {
+			start = mtcToUint64(r.start, name + "[].start");
+			end = mtcToUint64(r.end, name + "[].end");
+		} else {
+			start = end = mtcToUint64(r, name + "[]");
+		}
+		if (serial >= start && serial <= end) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// Candidate interpretations of the in-band mtc-debug mtcProof: the draft-ietf-plants MTCProof structure (which carries
+// the subtree start/end and log entry extensions), or the legacy raw concatenation of 32 byte hashes (the subtree is
+// then assumed to be an aligned perfect tree of 2^n leaves). Verification is cryptographic, so every candidate is tried.
+function mtcInBandProofCandidates(proof, leafIndex) {
+	let candidates = [];
+	let parsed = mymtcutil.parseMtcProof(proof);
+	if (parsed != null) {
+		candidates.push({ start: parsed.start, end: parsed.end, chunks: parsed.proofHashes, extensions: parsed.extensions });
+	}
+	if (proof.length % 32 === 0 && proof.length / 32 <= 48) {
+		let chunks = [];
+		for (let i = 0; i < proof.length; i += 32) {
+			chunks.push(proof.subarray(i, i + 32));
+		}
+		let size = 1n << BigInt(chunks.length);
+		let start = leafIndex - (leafIndex % size);
+		candidates.push({ start: start, end: start + size, chunks: chunks, extensions: null });
+	}
+	return candidates;
 }
 
 // strict hex (dashes allowed, as in UUID strings) to Buffer; metadata is untrusted so fail closed
@@ -1410,18 +1479,21 @@ async function mtcCheckSubtree(subtree, caId, logNumber, leafIndex, leafHash, pr
  * Level 0 (the MDS3 BLOB JWS) is NOT checked here: mdsMetadata must already be an authenticated MetadataStatement.
  *
  * Two ways to resolve the attestation key entry for (attStmt.mtcCert.caId, serial):
- *  - MDS mode: mdsMetadata.mtcTrustAnchors[].batchKeys[] (the shape produced by certs/generate_attestation_certs.js);
+ *  - MDS mode: mdsMetadata.mtcTrustAnchors[].batchKeys[] (the shape produced by certs/generate_attestation_certs.js, same as fidont_mds3_metadata.json);
  *    the checkpoint signature is verified with mdsMetadata.attestationRootCertificates.
  *  - In-band (offline conformance) mode, only if options.allowInBand is true and the entry is not in mdsMetadata:
  *    authenticatorData.extensions["mtc-debug"]. There is no trust anchor, so only Levels 3-5 are checked and the result
- *    has trusted: false. The subtree is assumed to be an aligned perfect tree of 2^len(mtcProof)/32 leaves.
+ *    has trusted: false. mtc-debug.mtcProof is parsed as a draft-ietf-plants MTCProof (which carries the subtree start/end);
+ *    a raw concatenation of 32 byte hashes is also accepted, with the subtree assumed to be an aligned perfect tree.
  *
  * Not covered: enterprise mode (manufacturer manifest / device serial inventory check, spec step 9).
  *
  * @param {object|Buffer|string} attestationObject - decoded { fmt, attStmt, authData }, CBOR bytes, or base64url string
  * @param {Array<number>|Uint8Array|Buffer} clientDataHash - SHA-256 of clientDataJSON
  * @param {object} [mdsMetadata] - MDS3 MetadataStatement containing mtcTrustAnchors and attestationRootCertificates (base64)
- *   An anchor may carry revokedSerialRanges: [{ start, end }] (inclusive serials) which are rejected.
+ *   An anchor may carry revokedSerialRanges or revokedSerials (serials, inclusive {start,end} ranges) which are rejected.
+ *   Batch keys carry their proof as inclusionPath (array of 32 byte hashes) or the legacy single mtcProof blob; an anchor
+ *   hashAlg other than sha-256 is rejected.
  * @param {object} [options] - { allowInBand: false, acceptableAlgs: [-48,-49,-50,-7], now: <unix seconds> }
  * @returns {Promise<object>} resolves with details of the verified attestation; rejects with an Error if verification fails
  */
@@ -1483,6 +1555,9 @@ async function verifyMTCAttestation(attestationObject, clientDataHash, mdsMetada
 	let anchor = null;
 	if (mdsMetadata != null) {
 		anchor = (mdsMetadata.mtcTrustAnchors || []).find((a) => mtcMetaBytes(a.caId, "mtcTrustAnchors[].caId").equals(caId)) || null;
+		if (anchor != null && anchor.hashAlg != null && String(anchor.hashAlg).toLowerCase() !== "sha-256") {
+			mtcFail("mtcTrustAnchors[].hashAlg " + anchor.hashAlg + " is not supported (only sha-256)");
+		}
 		let batchKey = anchor == null ? null : (anchor.batchKeys || []).find((k) => mtcToUint64(k.serial, "batchKeys[].serial") === serial);
 		if (batchKey != null) {
 			if (mdsMetadata.aaguid != null && !mtcMetaHex(mdsMetadata.aaguid, "aaguid").equals(aaguid)) {
@@ -1495,7 +1570,7 @@ async function verifyMTCAttestation(attestationObject, clientDataHash, mdsMetada
 				notAfter: mtcToUint64(batchKey.notAfter, "batchKeys[].notAfter"),
 				firmwareVersion: batchKey.firmwareVersion == null ? null : mtcToUint64(batchKey.firmwareVersion, "batchKeys[].firmwareVersion"),
 				extensions: batchKey.extensions == null ? null : mtcMetaBytes(batchKey.extensions, "batchKeys[].extensions"),
-				proof: batchKey.mtcProof == null ? null : mtcMetaBytes(batchKey.mtcProof, "batchKeys[].mtcProof")
+				proof: mtcBatchKeyProof(batchKey)
 			};
 		}
 	}
@@ -1554,10 +1629,10 @@ async function verifyMTCAttestation(attestationObject, clientDataHash, mdsMetada
 		mtcFail("the batch key is outside its validity period");
 	}
 
-	// Step 7: revocation (optional anchor.revokedSerialRanges, inclusive serial ranges)
-	if (anchor != null && Array.isArray(anchor.revokedSerialRanges)) {
-		for (const r of anchor.revokedSerialRanges) {
-			if (serial >= mtcToUint64(r.start, "revokedSerialRanges[].start") && serial <= mtcToUint64(r.end, "revokedSerialRanges[].end")) {
+	// Step 7: revocation (optional anchor.revokedSerialRanges or anchor.revokedSerials, inclusive serials / ranges)
+	if (anchor != null) {
+		for (const listName of ["revokedSerialRanges", "revokedSerials"]) {
+			if (anchor[listName] != null && mtcSerialRevoked(anchor[listName], serial, listName)) {
 				mtcFail("serial is revoked");
 			}
 		}
@@ -1567,17 +1642,10 @@ async function verifyMTCAttestation(attestationObject, clientDataHash, mdsMetada
 	if (entry.proof == null) {
 		mtcFail("mtcProof is required: the Merkle commitment of the batch key cannot be checked");
 	}
-	if (entry.proof.length % 32 !== 0) {
-		mtcFail("mtcProof is not a multiple of 32 bytes");
-	}
-	let proofChunks = [];
-	for (let i = 0; i < entry.proof.length; i += 32) {
-		proofChunks.push(entry.proof.subarray(i, i + 32));
-	}
 
 	let leafIndex = serial & MTC_LEAF_INDEX_MASK;
 	let logNumber = serial >> 48n;
-	let leafHash = mymtcutil.computeFidoMtcLeafHash(mymtcutil.buildFidoMtcLogEntry({
+	let buildLeafHash = (extensions) => mymtcutil.computeFidoMtcLeafHash(mymtcutil.buildFidoMtcLogEntry({
 		caId: caId,
 		serial: serial,
 		notBefore: entry.notBefore,
@@ -1585,11 +1653,19 @@ async function verifyMTCAttestation(attestationObject, clientDataHash, mdsMetada
 		aaguid: aaguid,
 		firmwareVersion: entry.firmwareVersion,
 		coseKeyBytes: entry.coseKeyBytes,
-		extensions: entry.extensions
+		extensions: extensions
 	}));
 
 	let subtree = null;
 	if (entry.mode === "mds") {
+		if (entry.proof.length % 32 !== 0) {
+			mtcFail("mtcProof is not a multiple of 32 bytes");
+		}
+		let proofChunks = [];
+		for (let i = 0; i < entry.proof.length; i += 32) {
+			proofChunks.push(entry.proof.subarray(i, i + 32));
+		}
+		let leafHash = buildLeafHash(entry.extensions);
 		let rootCertsDER = (mdsMetadata.attestationRootCertificates || []).map((c) => mtcMetaBytes(c, "attestationRootCertificates[]"));
 		let candidates = (anchor.subtrees || []).filter((s) =>
 			BigInt(s.logNumber) === logNumber && BigInt(s.start) <= leafIndex && leafIndex < BigInt(s.end));
@@ -1608,15 +1684,22 @@ async function verifyMTCAttestation(attestationObject, clientDataHash, mdsMetada
 			mtcFail(lastReason);
 		}
 	} else {
-		if (proofChunks.length > 48) {
-			mtcFail("mtcProof is too long");
+		let candidates = mtcInBandProofCandidates(entry.proof, leafIndex);
+		if (candidates.length === 0) {
+			mtcFail("mtcProof is neither an MTCProof structure nor a multiple of 32 bytes (at most 48 hashes)");
 		}
-		let size = 1n << BigInt(proofChunks.length);
-		let start = leafIndex - (leafIndex % size);
-		subtree = { start: start, end: start + size, rootHash: entry.rootHash };
-		let reason = await mtcCheckSubtree(subtree, caId, logNumber, leafIndex, leafHash, proofChunks, [], false);
-		if (reason != null) {
-			mtcFail(reason);
+		let lastReason = null;
+		for (const candidate of candidates) {
+			let candidateSubtree = { start: candidate.start, end: candidate.end, rootHash: entry.rootHash };
+			lastReason = await mtcCheckSubtree(candidateSubtree, caId, logNumber, leafIndex,
+				buildLeafHash(candidate.extensions), candidate.chunks, [], false);
+			if (lastReason == null) {
+				subtree = candidateSubtree;
+				break;
+			}
+		}
+		if (subtree == null) {
+			mtcFail(lastReason);
 		}
 	}
 

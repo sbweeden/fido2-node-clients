@@ -75,6 +75,7 @@ let MTC_SUBTREE_START=0
 let MTC_SUBTREE_END=1024
 let MTC_LEAF_INDEX=0                   // index of the batch key we generate within the subtree
 let MTC_NOT_AFTER=253402300799         // 9999-12-31T23:59:59Z, "never expires"
+let MTC_FIRMWARE_VERSION=256           // committed in the log entry, the metadata batch key and the mtc-debug extension
 
 const MTC_ONLY = process.argv.includes("--mtc-only");
 
@@ -370,7 +371,11 @@ function encodeCoseKeyBytes(alg, publicKey) {
  *  - mtc-batch.key           : authenticator batch attestation key (ML-DSA-44, alg -48)
  *  - mtc.aaguid              : AAGUID of the test authenticator
  *  - fidotest-mtc.json       : MDS3 metadata statement with mtcTrustAnchors (subtree checkpoint + batchKeys)
- * Binary values in the metadata statement are standard base64 encoded, like attestationRootCertificates.
+ * The metadata follows the format of the third party fidont_mds3_metadata.json (see bobplans/mtcfindings.md):
+ * binary values in mtcTrustAnchors are base64url without padding, each batch key carries its Merkle proof as an
+ * "inclusionPath" array of 32 byte hashes, and the trust anchor has "hashAlg" and "revokedSerials".
+ * attestationRootCertificates stay standard base64 DER like in every other MDS3 metadata statement.
+ * The in-band mtc-debug "mtcProof" value of the returned client configuration is a draft-ietf-plants MTCProof structure.
  *
  * @returns the "mtc" block for FIDO2_CLIENT_CONFIG (binary values are hex encoded)
  */
@@ -409,7 +414,7 @@ function generateMTC() {
                     notBefore: notBefore,
                     notAfter: MTC_NOT_AFTER,
                     aaguid: Buffer.from(enc.hexToBytes(aaguid.replaceAll("-", ""))),
-                    firmwareVersion: null,
+                    firmwareVersion: MTC_FIRMWARE_VERSION,
                     coseKeyBytes: coseKeyBytes,
                     extensions: null
                 });
@@ -445,30 +450,35 @@ function generateMTC() {
             aaguid: aaguid,
             protocolFamily: "fido2",
             schema: 3,
+            authenticatorVersion: MTC_FIRMWARE_VERSION,
             attestationTypes: [ "basic_full" ],
+            attestationFormats: [ "mtc" ],
             attestationRootCertificates: [ enc.bytesToB64(rootCertDER) ],
             icon: fs.readFileSync(ICONFILE).toString(),
             mtcTrustAnchors: [
                 {
-                    caId: enc.bytesToB64(MTC_CA_ID),
+                    caId: enc.bytesToB64u(MTC_CA_ID),
+                    hashAlg: "sha-256",
                     subtrees: [
                         {
                             logNumber: MTC_LOG_NUMBER,
                             start: MTC_SUBTREE_START,
                             end: MTC_SUBTREE_END,
-                            rootHash: enc.bytesToB64(tree.rootHash),
+                            rootHash: enc.bytesToB64u(tree.rootHash),
                             alg: MTC_ROOTCA_ALG,
-                            signature: enc.bytesToB64(checkpointSignature)
+                            signature: enc.bytesToB64u(checkpointSignature)
                         }
                     ],
+                    revokedSerials: [],
                     batchKeys: [
                         {
                             serial: Number(serial), // (logNumber << 48) | index, still an exact JSON number (< 2^53)
-                            coseKey: enc.bytesToB64(coseKeyBytes),
                             notBefore: notBefore,
                             notAfter: MTC_NOT_AFTER,
-                            // concatenation of the 32 byte RFC 9162 sibling hashes, ordered from the leaf upwards
-                            mtcProof: enc.bytesToB64(Buffer.concat(proof))
+                            coseKey: enc.bytesToB64u(coseKeyBytes),
+                            firmwareVersion: MTC_FIRMWARE_VERSION,
+                            // the 32 byte RFC 9162 sibling hashes, ordered from the leaf upwards
+                            inclusionPath: proof.map((h) => enc.bytesToB64u(h))
                         }
                     ]
                 }
@@ -479,22 +489,38 @@ function generateMTC() {
         metadata = JSON.parse(fs.readFileSync(MTC_METADATA).toString());
     }
 
+    // b64uToBytes accepts base64url and standard base64, with or without padding
     const anchor = metadata.mtcTrustAnchors[0];
     const batchKey = anchor.batchKeys[0];
     const subtree = anchor.subtrees[0];
-    return {
+    const proofHashes = batchKey.inclusionPath != null
+        ? batchKey.inclusionPath.map((h) => Buffer.from(enc.b64uToBytes(h)))
+        : (() => { // metadata written by an earlier version: one blob of concatenated hashes
+            const blob = Buffer.from(enc.b64uToBytes(batchKey.mtcProof));
+            const hashes = [];
+            for (let i = 0; i < blob.length; i += 32) hashes.push(blob.subarray(i, i + 32));
+            return hashes;
+        })();
+    const config = {
         aaguid: metadata.aaguid,
-        caId: enc.bytesToHex(enc.b64ToBytes(anchor.caId)),
+        caId: enc.bytesToHex(enc.b64uToBytes(anchor.caId)),
         serial: batchKey.serial,
         alg: MTC_BATCH_ALG,
         privateKeyHex: enc.bytesToHex(batchPrivateKey.export({ type: "pkcs8", format: "der" })),
-        coseKey: enc.bytesToHex(enc.b64ToBytes(batchKey.coseKey)),
+        coseKey: enc.bytesToHex(enc.b64uToBytes(batchKey.coseKey)),
         notBefore: batchKey.notBefore,
         notAfter: batchKey.notAfter,
-        mtcProof: enc.bytesToHex(enc.b64ToBytes(batchKey.mtcProof)),
-        rootHash: enc.bytesToHex(enc.b64ToBytes(subtree.rootHash)),
+        // in-band mtc-debug proof: draft-ietf-plants MTCProof (carries the subtree start and end)
+        mtcProof: mymtcutil.encodeMtcProof({
+            start: subtree.start, end: subtree.end, proofHashes: proofHashes
+        }).toString("hex"),
+        rootHash: enc.bytesToHex(enc.b64uToBytes(subtree.rootHash)),
         requestMTCDebugExtension: false
     };
+    if (batchKey.firmwareVersion != null) {
+        config.firmwareVersion = batchKey.firmwareVersion;
+    }
+    return config;
 }
 
 if (MTC_ONLY) {

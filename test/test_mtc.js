@@ -106,8 +106,19 @@ test('generator: emits consistent MDS3 metadata and client configuration, and is
     assert.equal(metadata.attestationRootCertificates.length, 1);
     assert.equal(metadata.mtcTrustAnchors.length, 1);
 
+    // same shape as the third party fidont_mds3_metadata.json: base64url without padding, hashAlg, revokedSerials
     const anchor = metadata.mtcTrustAnchors[0];
-    const caId = Buffer.from(anchor.caId, 'base64');
+    assert.equal(anchor.hashAlg, 'sha-256');
+    assert.deepEqual(anchor.revokedSerials, []);
+    assert.equal(anchor.revokedSerialRanges, undefined);
+    assert.match(anchor.caId, /^[A-Za-z0-9_-]+$/);
+    assert.match(anchor.subtrees[0].rootHash, /^[A-Za-z0-9_-]+$/);
+    assert.match(anchor.subtrees[0].signature, /^[A-Za-z0-9_-]+$/);
+    assert.match(anchor.batchKeys[0].coseKey, /^[A-Za-z0-9_-]+$/);
+    assert.equal(anchor.batchKeys[0].mtcProof, undefined);
+    assert.equal(anchor.batchKeys[0].firmwareVersion, 256);
+    assert.equal(mtcConfig.firmwareVersion, 256);
+    const caId = Buffer.from(anchor.caId, 'base64url');
     assert.equal(caId.toString('hex'), mtcConfig.caId);
     assert.equal(anchor.subtrees.length, 1);
     assert.equal(anchor.batchKeys.length, 1);
@@ -118,29 +129,34 @@ test('generator: emits consistent MDS3 metadata and client configuration, and is
     const root = new crypto.X509Certificate(Buffer.from(metadata.attestationRootCertificates[0], 'base64'));
     assert.equal(subtree.alg, -50);
     assert.equal(subtree.end - subtree.start, 1024);
-    const rootHash = Buffer.from(subtree.rootHash, 'base64');
+    const rootHash = Buffer.from(subtree.rootHash, 'base64url');
     assert.equal(rootHash.length, 32);
     const checkpoint = mymtcutil.buildFidoMtcSubtreeCheckpoint({
         caId, logNumber: subtree.logNumber, start: subtree.start, end: subtree.end, rootHash
     });
     assert.equal(checkpoint.length, 85);
-    assert.equal(crypto.verify(null, checkpoint, root.publicKey, Buffer.from(subtree.signature, 'base64')), true);
+    assert.equal(crypto.verify(null, checkpoint, root.publicKey, Buffer.from(subtree.signature, 'base64url')), true);
 
     // Levels 3 / 4: the leaf for the batch key climbs to the checkpoint root hash
     const serial = BigInt(batchKey.serial);
     assert.equal(serial, (BigInt(subtree.logNumber) << 48n) | (serial & 0xFFFFFFFFFFFFn));
-    const coseKeyBytes = Buffer.from(batchKey.coseKey, 'base64');
+    const coseKeyBytes = Buffer.from(batchKey.coseKey, 'base64url');
     assert.equal(coseKeyBytes.toString('hex'), mtcConfig.coseKey);
     const entry = mymtcutil.buildFidoMtcLogEntry({
         caId, serial, notBefore: batchKey.notBefore, notAfter: batchKey.notAfter,
-        aaguid: Buffer.from(metadata.aaguid.replaceAll('-', ''), 'hex'), coseKeyBytes
+        aaguid: Buffer.from(metadata.aaguid.replaceAll('-', ''), 'hex'), firmwareVersion: batchKey.firmwareVersion, coseKeyBytes
     });
-    assert.equal(entry.length, 82);
-    const proofBytes = Buffer.from(batchKey.mtcProof, 'base64');
-    assert.equal(proofBytes.length, 320);
-    assert.equal(proofBytes.toString('hex'), mtcConfig.mtcProof);
-    const proof = [];
-    for (let i = 0; i < proofBytes.length; i += 32) proof.push(proofBytes.subarray(i, i + 32));
+    assert.equal(entry.length, 90); // 76 + 5 byte caId + 9 byte firmwareVersion
+    assert.equal(batchKey.inclusionPath.length, 10);
+    const proof = batchKey.inclusionPath.map((h) => Buffer.from(h, 'base64url'));
+    assert.ok(proof.every((h) => h.length === 32));
+    // the in-band proof of the client configuration is the same path wrapped in an MTCProof structure
+    const mtcProof = Buffer.from(mtcConfig.mtcProof, 'hex');
+    assert.equal(mtcProof.length, 2 + 12 + 2 + 320 + 3);
+    const parsed = mymtcutil.parseMtcProof(mtcProof);
+    assert.equal(parsed.start, BigInt(subtree.start));
+    assert.equal(parsed.end, BigInt(subtree.end));
+    assert.deepEqual(parsed.proofHashes, proof);
     assert.equal(mymtcutil.verifyRFC9162MerkleProof({
         leafHash: mymtcutil.computeFidoMtcLeafHash(entry), proof, leafIndex: serial & 0xFFFFFFFFFFFFn,
         start: subtree.start, end: subtree.end, rootHash
@@ -207,7 +223,7 @@ test('Test 1b: metadata is not trusted for a different AAGUID or an unknown CA',
     await assert.rejects(fidoutils.verifyMTCAttestation(attObjBytes, clientDataHash, otherAaguid), /aaguid does not match/);
 
     const otherCa = clone(metadata);
-    otherCa.mtcTrustAnchors[0].caId = Buffer.from('0102030405', 'hex').toString('base64');
+    otherCa.mtcTrustAnchors[0].caId = Buffer.from('0102030405', 'hex').toString('base64url');
     await assert.rejects(fidoutils.verifyMTCAttestation(attObjBytes, clientDataHash, otherCa), /no batch key found/);
 
     await assert.rejects(fidoutils.verifyMTCAttestation(attObjBytes, clientDataHash, null), /no batch key found/);
@@ -323,14 +339,16 @@ test('Test 3c: forged leaf (any committed field or the batch key) is rejected', 
     md = clone(metadata); md.mtcTrustAnchors[0].batchKeys[0].notAfter -= 1;
     await assert.rejects(verify(md), /Merkle inclusion proof/);
 
-    // committed firmware version / extensions added to the entry
+    // committed firmware version changed, or removed (the leaf then uses the 0x00 form)
     md = clone(metadata); md.mtcTrustAnchors[0].batchKeys[0].firmwareVersion = 1;
+    await assert.rejects(verify(md), /Merkle inclusion proof/);
+    md = clone(metadata); delete md.mtcTrustAnchors[0].batchKeys[0].firmwareVersion;
     await assert.rejects(verify(md), /Merkle inclusion proof/);
 
     // metadata lists a different public key for this serial: the signature check fails
     const other = await mykeyutil.generateKeypair(mtcConfig.alg);
     const otherCose = cbor.encodeCanonical(new Map([[1, 7], [3, mtcConfig.alg], [-1, Buffer.from((await mykeyutil.getPublicKeyCOSE(mtcConfig.alg, other))["-1"])]]));
-    md = clone(metadata); md.mtcTrustAnchors[0].batchKeys[0].coseKey = otherCose.toString('base64');
+    md = clone(metadata); md.mtcTrustAnchors[0].batchKeys[0].coseKey = otherCose.toString('base64url');
     await assert.rejects(verify(md), /attStmt\.sig is not a valid signature/);
 
     // an attacker's own key, validly signing, but never logged: serial of a real entry, wrong key
@@ -342,7 +360,7 @@ test('Test 3c: forged leaf (any committed field or the batch key) is rejected', 
     await assert.rejects(fidoutils.verifyMTCAttestation(forged.attObjBytes, forged.clientDataHash, metadata),
         /attStmt\.sig is not a valid signature/);
     // ... and if the attacker also swaps the key in the (untrusted) metadata the commitment no longer matches the leaf
-    md = clone(metadata); md.mtcTrustAnchors[0].batchKeys[0].coseKey = otherCose.toString('base64');
+    md = clone(metadata); md.mtcTrustAnchors[0].batchKeys[0].coseKey = otherCose.toString('base64url');
     await assert.rejects(fidoutils.verifyMTCAttestation(forged.attObjBytes, forged.clientDataHash, md), /Merkle inclusion proof/);
 
     // a serial that is not in the log
@@ -354,30 +372,50 @@ test('Test 3d: bad Merkle path is rejected', async () => {
     const { mtcConfig, metadata } = await getArtifacts();
     const { attObjBytes, clientDataHash } = await register(mtcConfig, null);
     const verify = (md) => fidoutils.verifyMTCAttestation(attObjBytes, clientDataHash, md);
-    const proof = Buffer.from(metadata.mtcTrustAnchors[0].batchKeys[0].mtcProof, 'base64');
+    const path = metadata.mtcTrustAnchors[0].batchKeys[0].inclusionPath;
+    const proof = Buffer.concat(path.map((h) => Buffer.from(h, 'base64url')));
+    const withPath = (p) => {
+        const md = clone(metadata);
+        delete md.mtcTrustAnchors[0].batchKeys[0].inclusionPath;
+        if (p != null) md.mtcTrustAnchors[0].batchKeys[0].inclusionPath = p;
+        return md;
+    };
+
+    // baseline: the inclusionPath and the legacy concatenated mtcProof blob (standard base64) are equivalent
+    await verify(withPath(path));
+    const legacy = withPath(null);
+    legacy.mtcTrustAnchors[0].batchKeys[0].mtcProof = proof.toString('base64');
+    await verify(legacy);
 
     // flip a bit in every sibling in turn
-    for (let i = 0; i < proof.length / 32; i++) {
-        const p = Buffer.from(proof); p[i * 32] ^= 1;
-        const md = clone(metadata); md.mtcTrustAnchors[0].batchKeys[0].mtcProof = p.toString('base64');
-        await assert.rejects(verify(md), /Merkle inclusion proof/, 'sibling ' + i);
+    for (let i = 0; i < path.length; i++) {
+        const p = Buffer.from(proof.subarray(i * 32, i * 32 + 32)); p[0] ^= 1;
+        const altered = path.slice(); altered[i] = p.toString('base64url');
+        await assert.rejects(verify(withPath(altered)), /Merkle inclusion proof/, 'sibling ' + i);
     }
 
-    // swapped siblings, truncated, extended, misaligned and missing proofs
-    const swapped = Buffer.concat([proof.subarray(32, 64), proof.subarray(0, 32), proof.subarray(64)]);
+    // swapped siblings, truncated, extended, malformed and missing proofs
+    const swapped = path.slice(); swapped[0] = path[1]; swapped[1] = path[0];
     const cases = [
         [swapped, /Merkle inclusion proof/],
-        [proof.subarray(0, proof.length - 32), /Merkle inclusion proof/],
-        [Buffer.concat([proof, proof.subarray(0, 32)]), /Merkle inclusion proof/],
-        [proof.subarray(0, proof.length - 1), /multiple of 32/],
+        [path.slice(0, path.length - 1), /Merkle inclusion proof/],
+        [path.concat([path[0]]), /Merkle inclusion proof/],
+        [[], /Merkle inclusion proof/],
+        [path.slice(0, 2).concat([path[2].slice(0, 20)]), /not 32 bytes/],
+        [path.slice(0, 2).concat(['!!!!']), /not valid base64/],
+        ['not an array', /not an array/],
         [null, /mtcProof is required/]
     ];
     for (const [value, expected] of cases) {
-        const md = clone(metadata);
-        if (value == null) delete md.mtcTrustAnchors[0].batchKeys[0].mtcProof;
-        else md.mtcTrustAnchors[0].batchKeys[0].mtcProof = value.toString('base64');
-        await assert.rejects(verify(md), expected);
+        await assert.rejects(verify(withPath(value)), expected);
     }
+
+    // both representations at once are ambiguous
+    const both = withPath(path); both.mtcTrustAnchors[0].batchKeys[0].mtcProof = proof.toString('base64');
+    await assert.rejects(verify(both), /both mtcProof and inclusionPath/);
+    // legacy blob that is not a multiple of 32 bytes
+    const misaligned = withPath(null); misaligned.mtcTrustAnchors[0].batchKeys[0].mtcProof = proof.subarray(0, proof.length - 1).toString('base64');
+    await assert.rejects(verify(misaligned), /multiple of 32/);
 });
 
 test('Test 3e: expired / not yet valid timestamps are rejected', async () => {
@@ -399,6 +437,29 @@ test('Test 3e: expired / not yet valid timestamps are rejected', async () => {
     const revoked = clone(metadata);
     revoked.mtcTrustAnchors[0].revokedSerialRanges = [{ start: batchKey.serial, end: batchKey.serial }];
     await assert.rejects(fidoutils.verifyMTCAttestation(attObjBytes, clientDataHash, revoked), /revoked/);
+
+    // revokedSerials as emitted in the fidont metadata: single serials, decimal strings, {start,end} and [start,end]
+    for (const entry of [batchKey.serial, String(batchKey.serial), { start: batchKey.serial - 1, end: batchKey.serial + 1 },
+        [batchKey.serial, batchKey.serial + 5]]) {
+        const md = clone(metadata);
+        md.mtcTrustAnchors[0].revokedSerials = [entry];
+        await assert.rejects(fidoutils.verifyMTCAttestation(attObjBytes, clientDataHash, md), /revoked/);
+    }
+    const notRevoked = clone(metadata);
+    notRevoked.mtcTrustAnchors[0].revokedSerials = [batchKey.serial + 1, { start: batchKey.serial + 2, end: batchKey.serial + 9 }];
+    await fidoutils.verifyMTCAttestation(attObjBytes, clientDataHash, notRevoked);
+    // a malformed list must never be silently ignored
+    const malformed = clone(metadata);
+    malformed.mtcTrustAnchors[0].revokedSerials = ["abc"];
+    await assert.rejects(fidoutils.verifyMTCAttestation(attObjBytes, clientDataHash, malformed), /unsigned 64-bit/);
+    malformed.mtcTrustAnchors[0].revokedSerials = "7";
+    await assert.rejects(fidoutils.verifyMTCAttestation(attObjBytes, clientDataHash, malformed), /not an array/);
+
+    // hashAlg other than sha-256 is not supported
+    const sha512 = clone(metadata); sha512.mtcTrustAnchors[0].hashAlg = 'sha-512';
+    await assert.rejects(fidoutils.verifyMTCAttestation(attObjBytes, clientDataHash, sha512), /hashAlg/);
+    const upper = clone(metadata); upper.mtcTrustAnchors[0].hashAlg = 'SHA-256';
+    await fidoutils.verifyMTCAttestation(attObjBytes, clientDataHash, upper);
 });
 
 test('Test 3f: tampered checkpoint is rejected', async () => {
@@ -408,14 +469,14 @@ test('Test 3f: tampered checkpoint is rejected', async () => {
 
     // flipped bit in the checkpoint signature
     let md = clone(metadata);
-    const sig = Buffer.from(md.mtcTrustAnchors[0].subtrees[0].signature, 'base64'); sig[7] ^= 1;
-    md.mtcTrustAnchors[0].subtrees[0].signature = sig.toString('base64');
+    const sig = Buffer.from(md.mtcTrustAnchors[0].subtrees[0].signature, 'base64url'); sig[7] ^= 1;
+    md.mtcTrustAnchors[0].subtrees[0].signature = sig.toString('base64url');
     await assert.rejects(verify(md), /checkpoint signature/);
 
     // root hash replaced: the leaf no longer climbs to it
     md = clone(metadata);
-    const rh = Buffer.from(md.mtcTrustAnchors[0].subtrees[0].rootHash, 'base64'); rh[0] ^= 1;
-    md.mtcTrustAnchors[0].subtrees[0].rootHash = rh.toString('base64');
+    const rh = Buffer.from(md.mtcTrustAnchors[0].subtrees[0].rootHash, 'base64url'); rh[0] ^= 1;
+    md.mtcTrustAnchors[0].subtrees[0].rootHash = rh.toString('base64url');
     await assert.rejects(verify(md), /Merkle inclusion proof/);
 
     // range or log number changed: the signed preimage no longer matches
@@ -428,11 +489,11 @@ test('Test 3f: tampered checkpoint is rejected', async () => {
     const attacker = crypto.generateKeyPairSync('ml-dsa-87');
     const subtree = metadata.mtcTrustAnchors[0].subtrees[0];
     const checkpoint = mymtcutil.buildFidoMtcSubtreeCheckpoint({
-        caId: Buffer.from(metadata.mtcTrustAnchors[0].caId, 'base64'), logNumber: subtree.logNumber,
-        start: subtree.start, end: subtree.end, rootHash: Buffer.from(subtree.rootHash, 'base64')
+        caId: Buffer.from(metadata.mtcTrustAnchors[0].caId, 'base64url'), logNumber: subtree.logNumber,
+        start: subtree.start, end: subtree.end, rootHash: Buffer.from(subtree.rootHash, 'base64url')
     });
     md = clone(metadata);
-    md.mtcTrustAnchors[0].subtrees[0].signature = crypto.sign(null, checkpoint, attacker.privateKey).toString('base64');
+    md.mtcTrustAnchors[0].subtrees[0].signature = crypto.sign(null, checkpoint, attacker.privateKey).toString('base64url');
     await assert.rejects(verify(md), /checkpoint signature/);
 
     // no vendor root certificate to check the checkpoint against

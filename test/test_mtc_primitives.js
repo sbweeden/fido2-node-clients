@@ -1090,3 +1090,170 @@ test('verifyMTCAttestation: verifies a registration against the generated certs/
     assert.equal(r.leafIndex, 0n);
     assert.equal(r.subtree.end, 1024n);
 });
+
+// ---------------------------------------------------------------------------------------------
+// draft-ietf-plants MTCProof structure (in-band mtc-debug mtcProof) and third party interop
+// (see bobplans/mtcfindings.md)
+// ---------------------------------------------------------------------------------------------
+test('mymtcutil: encodeMtcProof / parseMtcProof round trip and strict parsing', () => {
+    const hashes = [1, 2, 3].map((i) => Buffer.alloc(32, i));
+    const proof = mymtcutil.encodeMtcProof({ start: 0, end: 8, proofHashes: hashes });
+    assert.equal(proof.length, 2 + 12 + 2 + 96 + 3);
+    assert.equal(proof.toString('hex').slice(0, 32), '00000000000000000000000000080060');
+
+    const p = mymtcutil.parseMtcProof(proof);
+    assert.equal(p.start, 0n);
+    assert.equal(p.end, 8n);
+    assert.deepEqual(p.proofHashes, hashes);
+    assert.equal(p.extensions.length, 0);
+    assert.equal(p.signatures.length, 0);
+
+    // extensions, cosignatures and a subtree that does not start at 0
+    const full = mymtcutil.encodeMtcProof({ extensions: Buffer.from('abcd', 'hex'), start: 1024, end: 1030,
+        proofHashes: hashes.slice(0, 1), signatures: Buffer.from('010203', 'hex') });
+    const q = mymtcutil.parseMtcProof(full);
+    assert.equal(q.start, 1024n);
+    assert.equal(q.end, 1030n);
+    assert.equal(q.extensions.toString('hex'), 'abcd');
+    assert.equal(q.signatures.toString('hex'), '010203');
+
+    // every truncation, trailing data, end <= start, and a proof length that is not a multiple of 32 are rejected
+    for (let i = 0; i < proof.length; i++) {
+        assert.equal(mymtcutil.parseMtcProof(proof.subarray(0, i)), null, 'truncated to ' + i);
+    }
+    assert.equal(mymtcutil.parseMtcProof(Buffer.concat([proof, Buffer.from([0])])), null);
+    assert.equal(mymtcutil.parseMtcProof(mymtcutil.encodeMtcProof({ start: 0, end: 1, proofHashes: [] }).fill(0, 2, 14)), null);
+    assert.throws(() => mymtcutil.encodeMtcProof({ start: 8, end: 8, proofHashes: [] }), /end must be greater than start/);
+    assert.throws(() => mymtcutil.encodeMtcProof({ start: 0, end: 8, proofHashes: [Buffer.alloc(31)] }), /32 bytes/);
+    assert.equal(mymtcutil.parseMtcProof("not bytes"), null);
+    // a raw concatenation of hashes is not an MTCProof
+    assert.equal(mymtcutil.parseMtcProof(Buffer.concat(hashes)), null);
+});
+
+test('verifyMTCAttestation: in-band proof as an MTCProof structure, and as legacy raw hashes', async (t) => {
+    const f = await makeMtcFixture();
+    if (f == null) { t.skip('openssl with ML-DSA support is not available'); return; }
+    // a registration with its own batch key, committed in an 8 leaf tree
+    const cfgMtc = {
+        aaguid: MTC_AAGUID, caId: MTC_CA_ID.toString('hex'), serial: MTC_SERIAL, alg: -48,
+        notBefore: MTC_NOT_BEFORE, notAfter: MTC_NOT_AFTER
+    };
+    const batchKp = await mykeyutil.generateKeypair(-48);
+    const coseKeyBytes = cbor.encodeCanonical(new Map([[1, 7], [3, -48], [-1, Buffer.from((await mykeyutil.getPublicKeyCOSE(-48, batchKp))["-1"])]]));
+    const realLeaf = mymtcutil.computeFidoMtcLeafHash(mymtcutil.buildFidoMtcLogEntry({
+        caId: MTC_CA_ID, serial: MTC_SERIAL, notBefore: MTC_NOT_BEFORE, notAfter: MTC_NOT_AFTER,
+        aaguid: Buffer.from(MTC_AAGUID.replaceAll('-', ''), 'hex'), coseKeyBytes
+    }));
+    const leaves = [];
+    for (let i = 0; i < 8; i++) leaves.push(i === MTC_LEAF_INDEX ? realLeaf : mymtcutil.computeFidoMtcLeafHash(Buffer.from('placeholder-' + i)));
+    const tree = mymtcutil.buildRFC9162MerkleTree(leaves);
+    const path = tree.getProof(MTC_LEAF_INDEX);
+
+    const register = async (proofHex) => {
+        fidoutils.setFidoUtilsConfig({
+            origin: "https://localhost:8443", encryptionPassphrase: "test",
+            mtc: Object.assign({}, cfgMtc, {
+                privateKeyHex: await mykeyutil.getPrivateKeyHex(batchKp), coseKey: coseKeyBytes.toString('hex'),
+                mtcProof: proofHex, rootHash: tree.rootHash.toString('hex')
+            })
+        });
+        const res = await fidoutils.processCredentialCreationOptions({
+            publicKey: {
+                rp: { id: "localhost", name: "Test RP" }, user: { id: [1, 2, 3, 4], name: "a", displayName: "A" },
+                challenge: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+                pubKeyCredParams: [{ alg: -7, type: "public-key" }], extensions: { mtcDebug: true }
+            }
+        }, "mtc");
+        const attObjBytes = Buffer.from(enc.b64uToBytes(res.spkc.response.attestationObject));
+        const clientDataHash = crypto.createHash("sha256").update(Buffer.from(enc.b64uToBytes(res.spkc.response.clientDataJSON))).digest();
+        return { attObjBytes, clientDataHash };
+    };
+
+    // MTCProof form
+    let r = await register(mymtcutil.encodeMtcProof({ start: 0, end: 8, proofHashes: path }).toString('hex'));
+    let v = await fidoutils.verifyMTCAttestation(r.attObjBytes, r.clientDataHash, null, { allowInBand: true });
+    assert.equal(v.mode, 'in-band');
+    assert.equal(v.trusted, false);
+    assert.equal(v.subtree.start, 0n);
+    assert.equal(v.subtree.end, 8n);
+
+    // the subtree comes from the structure, so a non power of two / non aligned subtree is supported
+    const odd = mymtcutil.buildRFC9162MerkleTree(leaves.slice(0, 6));
+    const oddPath = odd.getProof(MTC_LEAF_INDEX);
+    fidoutils.setFidoUtilsConfig({
+        origin: "https://localhost:8443", encryptionPassphrase: "test",
+        mtc: Object.assign({}, cfgMtc, {
+            privateKeyHex: await mykeyutil.getPrivateKeyHex(batchKp), coseKey: coseKeyBytes.toString('hex'),
+            mtcProof: mymtcutil.encodeMtcProof({ start: 0, end: 6, proofHashes: oddPath }).toString('hex'),
+            rootHash: odd.rootHash.toString('hex')
+        })
+    });
+    const oddRes = await fidoutils.processCredentialCreationOptions({
+        publicKey: {
+            rp: { id: "localhost", name: "Test RP" }, user: { id: [1, 2, 3, 4], name: "a", displayName: "A" },
+            challenge: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+            pubKeyCredParams: [{ alg: -7, type: "public-key" }], extensions: { mtcDebug: true }
+        }
+    }, "mtc");
+    v = await fidoutils.verifyMTCAttestation(oddRes.spkc.response.attestationObject,
+        crypto.createHash("sha256").update(Buffer.from(enc.b64uToBytes(oddRes.spkc.response.clientDataJSON))).digest(),
+        null, { allowInBand: true });
+    assert.equal(v.subtree.end, 6n);
+
+    // legacy raw concatenation of hashes is still accepted
+    r = await register(Buffer.concat(path).toString('hex'));
+    v = await fidoutils.verifyMTCAttestation(r.attObjBytes, r.clientDataHash, null, { allowInBand: true });
+    assert.equal(v.mode, 'in-band');
+    assert.equal(v.subtree.end, 8n);
+
+    // an MTCProof with the wrong subtree, a flipped hash, or garbage is rejected
+    r = await register(mymtcutil.encodeMtcProof({ start: 0, end: 16, proofHashes: path }).toString('hex'));
+    await assert.rejects(fidoutils.verifyMTCAttestation(r.attObjBytes, r.clientDataHash, null, { allowInBand: true }), /Merkle inclusion proof/);
+    const flipped = path.map((h) => Buffer.from(h)); flipped[1][0] ^= 1;
+    r = await register(mymtcutil.encodeMtcProof({ start: 0, end: 8, proofHashes: flipped }).toString('hex'));
+    await assert.rejects(fidoutils.verifyMTCAttestation(r.attObjBytes, r.clientDataHash, null, { allowInBand: true }), /Merkle inclusion proof/);
+    r = await register(crypto.randomBytes(115).toString('hex'));
+    await assert.rejects(fidoutils.verifyMTCAttestation(r.attObjBytes, r.clientDataHash, null, { allowInBand: true }), /neither an MTCProof structure/);
+});
+
+test('verifyMTCAttestation: third party jb_mtc_attestation.json verifies against fidont_mds3_metadata.json', async (t) => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const attFile = path.join(__dirname, '..', 'tmp', 'jb_mtc_attestation.json');
+    const mdFile = path.join(__dirname, '..', 'tmp', 'fidont_mds3_metadata.json');
+    if (!fs.existsSync(attFile) || !fs.existsSync(mdFile)) { t.skip('tmp/jb_mtc_attestation.json or tmp/fidont_mds3_metadata.json not present'); return; }
+    const att = JSON.parse(fs.readFileSync(attFile, 'utf8'));
+    const metadata = JSON.parse(fs.readFileSync(mdFile, 'utf8'));
+    const clientDataHash = crypto.createHash('sha256').update(Buffer.from(att.response.clientDataJSON, 'base64url')).digest();
+    const attObj = Buffer.from(att.response.attestationObject, 'base64url');
+    await fidoutils.init();
+
+    let r = await fidoutils.verifyMTCAttestation(attObj, clientDataHash, metadata);
+    assert.equal(r.mode, 'mds');
+    assert.equal(r.trusted, true);
+    assert.equal(r.alg, -50);
+    assert.equal(r.leafIndex, 2n);
+    assert.equal(r.logNumber, 7);
+    assert.equal(r.subtree.start, 0n);
+    assert.equal(r.subtree.end, 8n);
+    assert.equal(r.rootHash.toString('hex'), '95f77858aef61059f62ac75ee1dbdff2b0efd12ac2887c47323a4d0d2c5163eb');
+
+    // without the batch key in the metadata, the in-band 115 byte MTCProof (decoded from the client extension results) is used
+    const noKeys = JSON.parse(JSON.stringify(metadata));
+    noKeys.mtcTrustAnchors[0].batchKeys = [];
+    r = await fidoutils.verifyMTCAttestation(attObj, clientDataHash, noKeys, { allowInBand: true });
+    assert.equal(r.mode, 'in-band');
+    assert.equal(r.trusted, false);
+    assert.equal(r.subtree.end, 8n);
+
+    // revocation by the metadata's own field name
+    const revoked = JSON.parse(JSON.stringify(metadata));
+    revoked.mtcTrustAnchors[0].revokedSerials = [r.serial.toString()];
+    await assert.rejects(fidoutils.verifyMTCAttestation(attObj, clientDataHash, revoked), /serial is revoked/);
+
+    // a flipped bit in the batch key's inclusionPath is detected
+    const bad = JSON.parse(JSON.stringify(metadata));
+    const h = Buffer.from(bad.mtcTrustAnchors[0].batchKeys[2].inclusionPath[0], 'base64url'); h[0] ^= 1;
+    bad.mtcTrustAnchors[0].batchKeys[2].inclusionPath[0] = h.toString('base64url');
+    await assert.rejects(fidoutils.verifyMTCAttestation(attObj, clientDataHash, bad), /Merkle inclusion proof/);
+});

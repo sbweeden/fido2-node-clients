@@ -266,10 +266,87 @@ function verifyRFC9162MerkleProof({ leafHash, proof, leafIndex, start, end, root
     }
 }
 
+/**
+ * Encodes the draft-ietf-plants-merkle-tree-certs MTCProof structure (section 6.2), which is the format of the
+ * in-band mtc-debug "mtcProof" value (all integers big-endian):
+ *   uint16 extensions length || extensions || uint48 start || uint48 end
+ *   || uint16 inclusion_proof length || inclusion_proof (concatenated 32 byte sibling hashes, leaf upwards)
+ *   || uint24 signatures length || signatures
+ *
+ * @param extensions - optional log entry extensions (default none)
+ * @param start - inclusive start of the subtree
+ * @param end - exclusive end of the subtree
+ * @param proofHashes - array of 32 byte sibling hashes, ordered from the leaf upwards
+ * @param signatures - optional already encoded cosignatures (default none)
+ * @returns {Buffer}
+ */
+function encodeMtcProof({ extensions, start, end, proofHashes, signatures }) {
+    const extBuf = (extensions == null) ? Buffer.alloc(0) : toBuffer(extensions, "extensions");
+    const sigBuf = (signatures == null) ? Buffer.alloc(0) : toBuffer(signatures, "signatures");
+    const hashes = proofHashes.map((h, i) => {
+        const buf = toBuffer(h, "proofHashes[" + i + "]");
+        if (buf.length !== 32) {
+            throw new RangeError("proofHashes[" + i + "] must be 32 bytes");
+        }
+        return buf;
+    });
+    const startBuf = uintToBE(start, 6, "start");
+    const endBuf = uintToBE(end, 6, "end");
+    if (BigInt("0x" + endBuf.toString("hex")) <= BigInt("0x" + startBuf.toString("hex"))) {
+        throw new RangeError("end must be greater than start");
+    }
+    const proof = Buffer.concat(hashes);
+    return Buffer.concat([
+        uintToBE(extBuf.length, 2, "extensions length"), extBuf,
+        startBuf, endBuf,
+        uintToBE(proof.length, 2, "inclusion_proof length"), proof,
+        uintToBE(sigBuf.length, 3, "signatures length"), sigBuf
+    ]);
+}
+
+/**
+ * Strictly parses an MTCProof structure (see encodeMtcProof). The whole buffer must be consumed.
+ *
+ * @returns {{ extensions: Buffer, start: bigint, end: bigint, proofHashes: Buffer[], signatures: Buffer }|null}
+ *   null if the buffer is not a well formed MTCProof
+ */
+function parseMtcProof(value) {
+    let b;
+    try {
+        b = toBuffer(value, "mtcProof");
+    } catch (e) {
+        return null;
+    }
+    let o = 0;
+    const need = (n) => o + n <= b.length;
+    if (!need(2)) return null;
+    const extLen = b.readUInt16BE(o); o += 2;
+    if (!need(extLen)) return null;
+    const extensions = b.subarray(o, o + extLen); o += extLen;
+    if (!need(12)) return null;
+    const start = BigInt("0x" + b.subarray(o, o + 6).toString("hex")); o += 6;
+    const end = BigInt("0x" + b.subarray(o, o + 6).toString("hex")); o += 6;
+    if (end <= start) return null;
+    if (!need(2)) return null;
+    const proofLen = b.readUInt16BE(o); o += 2;
+    if (proofLen % 32 !== 0 || !need(proofLen)) return null;
+    const proofHashes = [];
+    for (let i = 0; i < proofLen; i += 32) {
+        proofHashes.push(b.subarray(o + i, o + i + 32));
+    }
+    o += proofLen;
+    if (!need(3)) return null;
+    const sigLen = b.readUIntBE(o, 3); o += 3;
+    if (o + sigLen !== b.length) return null;   // no truncation and no trailing data
+    return { extensions, start, end, proofHashes, signatures: b.subarray(o) };
+}
+
 module.exports = {
     buildFidoMtcSubtreeCheckpoint: buildFidoMtcSubtreeCheckpoint,
     buildFidoMtcLogEntry: buildFidoMtcLogEntry,
     computeFidoMtcLeafHash: computeFidoMtcLeafHash,
     buildRFC9162MerkleTree: buildRFC9162MerkleTree,
-    verifyRFC9162MerkleProof: verifyRFC9162MerkleProof
+    verifyRFC9162MerkleProof: verifyRFC9162MerkleProof,
+    encodeMtcProof: encodeMtcProof,
+    parseMtcProof: parseMtcProof
 };
