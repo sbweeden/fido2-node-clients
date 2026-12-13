@@ -446,7 +446,7 @@ async function processCredentialCreationOptions(
 
 	// based on the attestationFormat, we use some different attestation keys
 
-	// we use the ECDSA key for the registered keypair - generate a new keypair now
+	// select which public keypair to use based on what the server wants and what we support
 	let selectedAlg = null;
 	for (let i = 0; i < cco.publicKey.pubKeyCredParams.length && selectedAlg == null; i++) {
 		if (mykeyutil.supportsPubKeyCredParam(cco.publicKey.pubKeyCredParams[i].alg)) {
@@ -456,7 +456,7 @@ async function processCredentialCreationOptions(
 	if (selectedAlg == null) {
 		console.log("no algorithm supported");
 	}
-
+	//console.log("selectedAlg: " + selectedAlg);
 	let keypair = await mykeyutil.generateKeypair(selectedAlg);
 
 	//
